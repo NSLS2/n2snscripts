@@ -628,51 +628,6 @@ build_codex_env() {
 # ── OpenTelemetry export ─────────────────────────────────────────
 # See "Telemetry" in the file header.
 
-# _otel_attr_escape VALUE
-#   Print VALUE percent-encoded for OTEL_RESOURCE_ATTRIBUTES, so a ',' or '='
-#   in it cannot start another attribute.
-_otel_attr_escape() {
-    local LC_ALL=C _s="$1" _out="" _c _i
-    for ((_i = 0; _i < ${#_s}; _i++)); do
-        _c="${_s:_i:1}"
-        case "${_c}" in
-            [A-Za-z0-9._~-]) _out+="${_c}" ;;
-            *)
-                printf -v _c '%%%02X' "'${_c}"
-                _out+="${_c}"
-                ;;
-        esac
-    done
-    printf '%s' "${_out}"
-}
-
-# _otel_loopback_check URL
-#   Warn when URL is on the host's loopback but cannot be reached from the
-#   sandbox: a private network namespace and no --host-port for its port.
-_otel_loopback_check() {
-    local _url="$1" _host _port _spec _lo _hi
-    local _re='^(https?)://(\[[^]]*\]|[^/:]*)(:([0-9]+))?'
-    [[ "${NET_SHARE}" -eq 0 ]] || return 0
-    [[ "${_url}" =~ ${_re} ]] || return 0
-    _host="${BASH_REMATCH[2]}"
-    _port="${BASH_REMATCH[4]}"
-    if [[ -z "${_port}" ]]; then
-        _port=80
-        [[ "${BASH_REMATCH[1]}" == http ]] || _port=443
-    fi
-    case "${_host}" in
-        localhost | 127.* | "[::1]") ;;
-        *) return 0 ;;
-    esac
-    for _spec in ${NET_HOST_PORTS[@]+"${NET_HOST_PORTS[@]}"}; do
-        _spec="${_spec%%:*}"
-        _lo="${_spec%-*}"
-        _hi="${_spec#*-}"
-        [[ "${_port}" -lt "${_lo}" || "${_port}" -gt "${_hi}" ]] || return 0
-    done
-    echo "Warning: bwcodex: the OTLP endpoint ${_url} is on the host's loopback, which the sandbox cannot reach; add --host-port ${_port}." >&2
-}
-
 # _otel_signal SIGNAL
 #   Set _OTEL_ARG to the -c value that configures SIGNAL (logs, traces or
 #   metrics) from the standard OTEL_* variables, or to "" to leave it to
@@ -728,12 +683,11 @@ _otel_signal() {
 #   and work out the Codex options.  Runs after the options are parsed (the
 #   loopback check needs --host-port and --share-net).
 resolve_codex_otel() {
-    local _sig _var _url
+    local _sig
     OTEL_ENABLED=0
     OTEL_CODEX_ARGS=()
     OTEL_ENDPOINTS=()
-    [[ "${OTEL_SDK_DISABLED:-}" != [Tt][Rr][Uu][Ee] ]] || return 0
-    [[ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}" ]] || return 0
+    otel_requested || return 0
     OTEL_ENABLED=1
     # log_sse_deltas=false: skip the streaming fragments (*.delta events),
     # most of the log volume; errors, completions and metrics are kept.
@@ -748,17 +702,8 @@ resolve_codex_otel() {
         OTEL_CODEX_ARGS=()
         return 0
     fi
-    for _url in "${OTEL_ENDPOINTS[@]}"; do
-        _otel_loopback_check "${_url}"
-    done
-    for _var in OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_HEADERS \
-        OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CLIENT_KEY \
-        OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CLIENT_CERTIFICATE; do
-        [[ -z "${!_var:-}" ]] || echo "Warning: bwcodex: ${_var} is not passed into the sandbox (credentials stay outside); exports that need it will be refused." >&2
-    done
-    for _var in OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CERTIFICATE; do
-        [[ -z "${!_var:-}" ]] || echo "Warning: bwcodex: ${_var} is not supported; the exporters trust the system CA store (or SSL_CERT_FILE)." >&2
-    done
+    otel_loopback_check bwcodex "${OTEL_ENDPOINTS[@]}"
+    otel_credential_warnings bwcodex
 }
 
 # build_codex_otel_env
@@ -768,21 +713,7 @@ resolve_codex_otel() {
 #   id).
 build_codex_otel_env() {
     [[ "${OTEL_ENABLED}" -eq 1 ]] || return 0
-    local _session _account _attrs _var
-    _session="$(_otel_attr_escape "${_NET_LOG_SESSION}")"
-    # shellcheck disable=SC2153  # _USER is set by resolve_common_paths
-    _account="$(_otel_attr_escape "${_USER}")"
-    _attrs="service.instance.id=${_session},bwrap.session=${_session},bwrap.launcher=bwcodex,user.name=${_account}"
-    [[ -z "${OTEL_RESOURCE_ATTRIBUTES:-}" ]] || _attrs="${OTEL_RESOURCE_ATTRIBUTES},${_attrs}"
-    BWRAP_ARGS+=(
-        --setenv OTEL_RESOURCE_ATTRIBUTES "${_attrs}"
-        --setenv OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE "${OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE:-cumulative}"
-        --setenv OTEL_EXPORTER_OTLP_TIMEOUT "${OTEL_EXPORTER_OTLP_TIMEOUT:-5000}"
-    )
-    for _var in OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_TIMEOUT \
-        OTEL_EXPORTER_OTLP{,_METRICS}_COMPRESSION; do
-        pass_through_if_set "${_var}"
-    done
+    build_otel_session_env bwcodex
 }
 
 # build_codex_otel_args

@@ -1823,6 +1823,62 @@ read-write (creating it if needed) along with the credentials.
 On shared accounts, auth is ephemeral. On a personal machine, run
 `bwclaude --init-auth` once to persist credentials.
 
+### Claude Code telemetry
+
+`bwclaude` sends Claude Code's OpenTelemetry logs (events), metrics and traces
+wherever the launcher's environment says, with the same rules as
+[`bwcodex`](#telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` (or a
+per-signal `OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_ENDPOINT`) is set and
+`OTEL_SDK_DISABLED` is not `true`, and off otherwise. A host
+`CLAUDE_CODE_ENABLE_TELEMETRY=0` turns it off too.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.org:4318 bwclaude
+```
+
+Claude Code reads the standard variables itself, so the launcher passes them
+in rather than translating them:
+
+| Host variable | What the launcher does |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT` | Passed in as they are (Claude Code appends `/v1/<signal>` to the general one). A value that is not an `http(s)://` URL: a warning, and the signals using it are switched off (their `OTEL_<SIGNAL>_EXPORTER` is set to `none`, so a host exporter setting cannot re-enable them) |
+| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_PROTOCOL` | Passed in; the general one defaults to `http/protobuf`. Anything but `grpc`, `http/protobuf` or `http/json`: a warning, and that signal is switched off (`OTEL_<SIGNAL>_EXPORTER=none`) |
+| `OTEL_<SIGNAL>_EXPORTER` | Passed in; `otlp` when unset for a signal with an endpoint. A list without `otlp` (`none`, `console`) leaves that signal to Claude Code |
+| `OTEL_SDK_DISABLED=true`, `CLAUDE_CODE_ENABLE_TELEMETRY=0` | Telemetry off |
+| `OTEL_RESOURCE_ATTRIBUTES`, timeout, temporality, compression | As for `bwcodex` |
+| `OTEL_METRIC_EXPORT_INTERVAL`, `OTEL_LOGS_EXPORT_INTERVAL`, `OTEL_TRACES_EXPORT_INTERVAL` | Passed through |
+| `OTEL_LOG_USER_PROMPTS`, `OTEL_LOG_ASSISTANT_RESPONSES`, `OTEL_LOG_TOOL_DETAILS`, `OTEL_LOG_TOOL_CONTENT` | Passed through. Unset, Claude Code redacts prompts, responses, tool arguments and tool output |
+| `OTEL_METRICS_INCLUDE_*`, `OTEL_RESOURCE_INCLUDE_HOST` | Passed through |
+| `OTEL_LOG_RAW_API_BODIES` | **Not** passed in: it exports the whole conversation, and its `file:` form writes outside the sandbox's persistent mounts |
+| Headers, client key and certificate, CA certificate | As for `bwcodex`: not passed in, with a warning |
+
+With telemetry on, the sandbox also gets `CLAUDE_CODE_ENABLE_TELEMETRY=1`,
+`CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1` when traces are exported (Claude Code's
+tracing is a beta; the launcher's own `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1`
+does not gate it — traces reach the collector with both set, observed
+2026-11-24), the session tags (`bwrap.launcher=bwclaude`), and one line
+in the sandbox context. The environment is set for `--exec` too; no `claude`
+options are added.
+
+- **No port is forwarded**, as for `bwcodex`: a collector on the host's
+  loopback needs `--host-port PORT`, and the launcher warns once per port.
+- **What leaves Claude Code.** In Foundry mode its own metrics, error reports
+  and `/feedback` uploads to Anthropic are already off, so there is nothing to
+  turn off. Without the `OTEL_LOG_*` switches the events carry token counts,
+  costs, durations, tool names and decisions, not content.
+- **`settings.json` wins.** An `env` block in `managed-settings.json`, the
+  user's `settings.json` or `settings.local.json` overrides the environment the
+  launcher sets; the launcher names the telemetry keys it finds there in a
+  warning. Whether an `env` block in the project's `.claude/settings.json` can
+  do the same (unwarned) is to be verified.
+- **Metrics are cumulative** by default (Claude Code's own default is delta,
+  which Prometheus refuses), and metrics are sent every 60 s unless
+  `OTEL_METRIC_EXPORT_INTERVAL` says otherwise, so a very short session may
+  send none.
+- **Subprocesses.** Claude Code does not pass `OTEL_*` to the commands it runs.
+
+`tests/test-bwclaude.sh` checks the launcher's side through `--dry-run`.
+
 ## `bwcopilot`
 
 Launches the [GitHub Copilot CLI](https://docs.github.com/en/copilot/github-copilot-in-the-cli/about-github-copilot-in-the-cli)
@@ -1917,7 +1973,7 @@ Codex does not read these variables for its exporters (it takes them from its
 | `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | Kept; when unset, `5000` (ms) and `cumulative` |
 | `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, `OTEL_EXPORTER_OTLP[_METRICS]_COMPRESSION` | Passed through |
 | `OTEL_EXPORTER_OTLP[_<SIGNAL>]_HEADERS`, `…_CLIENT_KEY`, `…_CLIENT_CERTIFICATE` | **Not** passed into the sandbox (a warning says so): credentials stay outside |
-| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_CERTIFICATE` | Not supported (a warning): the exporters trust the system CA store, or `SSL_CERT_FILE` |
+| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_CERTIFICATE` | Not supported (a warning): the exporters trust the system CA store |
 
 With telemetry on:
 

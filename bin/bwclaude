@@ -117,6 +117,26 @@
 # default system prompt and leaves CLAUDE.md alone (verified with 2.1.310);
 # skipped, with a warning, when the user passes --append-system-prompt[-file].
 # Not added to a --exec command.
+#
+# Telemetry: on when the launcher's environment names an OTLP endpoint
+# (OTEL_EXPORTER_OTLP_ENDPOINT, or OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_
+# ENDPOINT for one signal) and OTEL_SDK_DISABLED is not true; a host
+# CLAUDE_CODE_ENABLE_TELEMETRY=0 turns it off too.  Claude Code reads the
+# standard OTEL_* variables itself, so the endpoints and protocols are passed
+# in as they are (the protocol defaults to http/protobuf).  Each signal with
+# an endpoint is exported (OTEL_<SIGNAL>_EXPORTER defaults to otlp; none
+# turns it off): CLAUDE_CODE_ENABLE_TELEMETRY=1 turns on logs and metrics,
+# CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1 traces.  A signal whose endpoint is
+# not an http(s) URL or whose protocol is unknown is warned about and forced
+# off (its exporter is set to none).  The host's content switches
+# (OTEL_LOG_USER_PROMPTS and the like) are passed through; Claude Code
+# redacts prompts and tool details unless they are set.  Its own metrics to
+# Anthropic are already off in Foundry mode.  The session tags, timeout,
+# temporality and credential rules are the same as bwcodex's (see
+# build_otel_session_env in the library).  An "env" block in the user's
+# settings.json overrides all of this (a warning says so).  No port is
+# forwarded: a collector on the host's loopback needs --host-port (a warning
+# says which).
 
 set -euo pipefail
 
@@ -132,6 +152,13 @@ source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 INIT_AUTH=0
 DEBUG_MODE=0
 FORWARD_GH_TOKENS=0
+# Telemetry (see "Telemetry" in the header), filled by resolve_claude_otel:
+# the signals to export and the endpoints they use, and the signals refused
+# with a warning, which build_claude_otel_env forces off.
+OTEL_ENABLED=0
+OTEL_SIGNALS=()
+OTEL_ENDPOINTS=()
+OTEL_REJECTED_SIGNALS=()
 
 # ═══════════════════════════════════════════════════════════════════
 # Tool-specific functions
@@ -314,6 +341,18 @@ Wrapper options (consumed before claude sees the command line):
                   Use --dry-run to see it.
 
 All other arguments are passed through to claude unchanged.
+
+Telemetry:
+  When OTEL_EXPORTER_OTLP_ENDPOINT (or a per-signal
+  OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_ENDPOINT) is set, Claude Code sends
+  its OpenTelemetry logs, metrics and traces there, tagged with the session
+  (BWRAP_SESSION).  OTEL_EXPORTER_OTLP[_<SIGNAL>]_PROTOCOL,
+  OTEL_<SIGNAL>_EXPORTER=none, OTEL_SDK_DISABLED=true,
+  OTEL_RESOURCE_ATTRIBUTES, OTEL_EXPORTER_OTLP_TIMEOUT,
+  OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE and Claude Code's
+  OTEL_LOG_* content switches are honoured.  A signal with a bad endpoint or
+  protocol is warned about and switched off.  Headers and client keys are not
+  passed in.  A collector on the host's loopback also needs --host-port PORT.
 
 Authentication:
   By default, credentials created inside the sandbox are ephemeral — they work
@@ -771,6 +810,125 @@ build_claude_env() {
     fi
 }
 
+# ── OpenTelemetry export ─────────────────────────────────────────
+# See "Telemetry" in the file header.
+
+# Settings keys that change where Claude Code's telemetry goes or whether it
+# is on; an "env" block that sets one overrides the launcher.
+_CLAUDE_OTEL_KEY_RE='"(OTEL_[A-Z_]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_ENHANCED_TELEMETRY_BETA)"[[:space:]]*:'
+_CLAUDE_OTEL_URL_RE='^https?://[^[:space:]]+$'
+
+# resolve_claude_otel
+#   Turn telemetry on when the launcher's environment names an OTLP endpoint,
+#   and work out which signals are exported and where.  Runs after the options
+#   are parsed (the loopback check needs --host-port and --share-net) and
+#   after resolve_claude_paths (the settings check needs the Claude home).
+resolve_claude_otel() {
+    local _sig _up _sel _list _ep _pr _proto _url _f _keys
+    OTEL_ENABLED=0
+    OTEL_SIGNALS=()
+    OTEL_ENDPOINTS=()
+    OTEL_REJECTED_SIGNALS=()
+    otel_requested || return 0
+    case "${CLAUDE_CODE_ENABLE_TELEMETRY:-}" in
+        0 | [Ff][Aa][Ll][Ss][Ee]) return 0 ;;
+    esac
+    for _sig in logs metrics traces; do
+        _up="${_sig^^}"
+        _sel="OTEL_${_up}_EXPORTER"
+        _list="${!_sel:-}"
+        _list="${_list// /}"
+        # A list without otlp (none, console, ...) is passed in as it is.
+        [[ -z "${_list}" || ",${_list}," == *,otlp,* ]] || continue
+        _ep="OTEL_EXPORTER_OTLP_${_up}_ENDPOINT"
+        _pr="OTEL_EXPORTER_OTLP_${_up}_PROTOCOL"
+        _proto="${!_pr:-${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}}"
+        if [[ -n "${!_ep:-}" ]]; then
+            _url="${!_ep}"
+        elif [[ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
+            _url="${OTEL_EXPORTER_OTLP_ENDPOINT}"
+            [[ "${_proto}" == grpc ]] || _url="${_url%/}/v1/${_sig}"
+        else
+            continue
+        fi
+        if [[ ! "${_url}" =~ ${_CLAUDE_OTEL_URL_RE} ]]; then
+            echo "Warning: bwclaude: the OTLP ${_sig} endpoint '${_url}' is not an http(s) URL; ${_sig} are not exported." >&2
+            OTEL_REJECTED_SIGNALS+=("${_sig}")
+            continue
+        fi
+        case "${_proto}" in
+            grpc | http/protobuf | http/json) ;;
+            *)
+                echo "Warning: bwclaude: unknown OTLP protocol '${_proto}' for ${_sig} (grpc, http/protobuf or http/json); ${_sig} are not exported." >&2
+                OTEL_REJECTED_SIGNALS+=("${_sig}")
+                continue
+                ;;
+        esac
+        OTEL_SIGNALS+=("${_sig}")
+        OTEL_ENDPOINTS+=("${_url}")
+    done
+    [[ ${#OTEL_SIGNALS[@]} -gt 0 ]] || return 0
+    OTEL_ENABLED=1
+    otel_loopback_check bwclaude "${OTEL_ENDPOINTS[@]}"
+    otel_credential_warnings bwclaude
+    for _f in /etc/claude-code/managed-settings.json "${CLAUDE_HOME_DIR}/settings.json" \
+        "${CLAUDE_HOME_DIR}/settings.local.json"; do
+        [[ -r "${_f}" ]] || continue
+        _keys="$(grep -oE "${_CLAUDE_OTEL_KEY_RE}" "${_f}" | cut -d'"' -f2 | sort -u | paste -sd, -)" || true
+        [[ -z "${_keys}" ]] || echo "Warning: bwclaude: ${_f} sets ${_keys//,/, }, which overrides the launcher's telemetry settings." >&2
+    done
+}
+
+# build_claude_otel_env
+#   Pass the exporter settings in and turn the exported signals on.  Set for
+#   --exec too, so a command run there can use the same collector.  Must run
+#   after build_claude_env (whose forwarded CLAUDE_* variables this overrides)
+#   and build_net_isolation (which chooses the session id).
+build_claude_otel_env() {
+    [[ "${OTEL_ENABLED}" -eq 1 ]] || return 0
+    local _sig _up _sel _var
+    build_otel_session_env bwclaude
+    BWRAP_ARGS+=(
+        --setenv CLAUDE_CODE_ENABLE_TELEMETRY 1
+        --setenv OTEL_EXPORTER_OTLP_PROTOCOL "${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}"
+    )
+    if [[ "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" =~ ${_CLAUDE_OTEL_URL_RE} ]]; then
+        pass_through_if_set OTEL_EXPORTER_OTLP_ENDPOINT
+    fi
+    for _sig in logs metrics traces; do
+        _up="${_sig^^}"
+        _sel="OTEL_${_up}_EXPORTER"
+        # A rejected signal (endpoint or protocol refused with a warning) is
+        # forced off: passing a host OTEL_<SIGNAL>_EXPORTER=otlp through
+        # would let it export anyway, over the general endpoint and protocol.
+        if [[ " ${OTEL_REJECTED_SIGNALS[*]+${OTEL_REJECTED_SIGNALS[*]}} " == *" ${_sig} "* ]]; then
+            BWRAP_ARGS+=(--setenv "${_sel}" none)
+            continue
+        fi
+        if [[ " ${OTEL_SIGNALS[*]} " != *" ${_sig} "* ]]; then
+            pass_through_if_set "${_sel}"
+            continue
+        fi
+        BWRAP_ARGS+=(--setenv "${_sel}" "${!_sel:-otlp}")
+        pass_through_if_set "OTEL_EXPORTER_OTLP_${_up}_ENDPOINT"
+        pass_through_if_set "OTEL_EXPORTER_OTLP_${_up}_PROTOCOL"
+        if [[ "${_sig}" == traces ]]; then
+            # Tracing is behind this beta flag.  Observed 2026-11-24 (first
+            # live session): CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1
+            # (build_claude_env) does not gate it; traces reach the
+            # collector with both set.
+            BWRAP_ARGS+=(--setenv CLAUDE_CODE_ENHANCED_TELEMETRY_BETA 1)
+        fi
+    done
+    for _var in OTEL_METRIC_EXPORT_INTERVAL OTEL_LOGS_EXPORT_INTERVAL OTEL_TRACES_EXPORT_INTERVAL \
+        OTEL_LOG_USER_PROMPTS OTEL_LOG_ASSISTANT_RESPONSES \
+        OTEL_LOG_TOOL_DETAILS OTEL_LOG_TOOL_CONTENT \
+        OTEL_METRICS_INCLUDE_{SESSION_ID,VERSION,ACCOUNT_UUID,ENTRYPOINT,RESOURCE_ATTRIBUTES,REPOSITORY} \
+        OTEL_RESOURCE_INCLUDE_HOST; do
+        pass_through_if_set "${_var}"
+    done
+}
+
 build_claude_bin_mount() {
     if [[ -d /opt/claude-code/bin ]]; then
         BWRAP_ARGS+=(
@@ -795,6 +953,14 @@ build_claude_context() {
     SANDBOX_CONTEXT_NOTES=(
         "The launcher turns off Claude Code's own calls to Anthropic (telemetry, error reports, feature flags, updates, model catalogue, plugin marketplace auto-install and directory, the WebFetch domain check, claude.ai login and connectors) with a read-only managed settings file, \`${CLAUDE_VENDOR_SETTINGS_PATH}\`, when the host has deployed it. Do not sign in to claude.ai, install plugins or marketplaces, or change those variables or settings to turn them back on."
     )
+    if [[ "${OTEL_ENABLED}" -eq 1 ]]; then
+        local _eps
+        # shellcheck disable=SC2016  # the backticks are Markdown, not a command
+        _eps="$(printf '`%s`, ' "${OTEL_ENDPOINTS[@]}")"
+        SANDBOX_CONTEXT_NOTES+=(
+            "Claude Code sends its OpenTelemetry telemetry (set by the launcher from the host's \`OTEL_*\` settings) to ${_eps%, }, tagged with this session (\`BWRAP_SESSION\`)."
+        )
+    fi
     build_sandbox_context bwclaude
     [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
 
@@ -828,6 +994,7 @@ main() {
     detect_net_capabilities
     resolve_common_paths
     resolve_claude_paths
+    resolve_claude_otel
     detect_shell
     # Skip host-state mutations on dry-run so --dry-run remains side-effect-free.
     if [[ "${DRY_RUN}" -eq 0 ]]; then
@@ -864,6 +1031,7 @@ main() {
     # Environment variables
     build_env_vars
     build_claude_env
+    build_claude_otel_env
     build_claude_context
 
     # Mask dangerous binaries as the very last step: a mask is hidden by any

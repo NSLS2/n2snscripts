@@ -12,6 +12,9 @@
 #     working directory, git config, pixi, ccache, npm, user bin, NSLS-II,
 #     dynamic tool mounts, user-supplied extra paths (--ro-path / --rw-path)
 #   - Environment variable framework (clean env + passthrough)
+#   - OpenTelemetry helpers for launchers that export their tool's telemetry
+#     (otel_requested, otel_loopback_check, otel_credential_warnings,
+#     build_otel_session_env)
 #   - Private network namespace via pasta, with opt-in port forwards
 #   - Launch logic (dry-run printing and pasta + fd relay + bwrap exec)
 #
@@ -1053,6 +1056,112 @@ drop_sandbox_env() {
     if [[ "${DRY_RUN:-0}" -eq 1 && ${#_dropped[@]} -gt 0 ]]; then
         printf 'Note: dropped host variables that would turn vendor traffic back on (names only): %s\n' "${_dropped[*]}" >&2
     fi
+}
+
+# ── OpenTelemetry export ─────────────────────────────────────────
+# Shared by the launchers that send their tool's telemetry where the host's
+# standard OTEL_* variables say (see "Telemetry" in docs/bw-wrappers.md).
+# Each launcher works out its own signals and endpoints; these helpers do the
+# common checks and set the session's environment.
+
+# otel_requested
+#   Return 0 when the launcher's environment names an OTLP endpoint (general
+#   or for one signal) and OTEL_SDK_DISABLED is not true.
+otel_requested() {
+    [[ "${OTEL_SDK_DISABLED:-}" != [Tt][Rr][Uu][Ee] ]] || return 1
+    [[ -n "${OTEL_EXPORTER_OTLP_ENDPOINT:-}${OTEL_EXPORTER_OTLP_LOGS_ENDPOINT:-}${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}${OTEL_EXPORTER_OTLP_METRICS_ENDPOINT:-}" ]]
+}
+
+# _otel_attr_escape VALUE
+#   Print VALUE percent-encoded for OTEL_RESOURCE_ATTRIBUTES, so a ',' or '='
+#   in it cannot start another attribute.
+_otel_attr_escape() {
+    local LC_ALL=C _s="$1" _out="" _c _i
+    for ((_i = 0; _i < ${#_s}; _i++)); do
+        _c="${_s:_i:1}"
+        case "${_c}" in
+            [A-Za-z0-9._~-]) _out+="${_c}" ;;
+            *)
+                printf -v _c '%%%02X' "'${_c}"
+                _out+="${_c}"
+                ;;
+        esac
+    done
+    printf '%s' "${_out}"
+}
+
+# otel_loopback_check LAUNCHER URL...
+#   Warn, once per port, for each URL on the host's loopback that the sandbox
+#   cannot reach: a private network namespace and no --host-port for its port.
+#   Needs the parsed --host-port and --share-net options.
+otel_loopback_check() {
+    local _launcher="$1" _url _host _port _spec _lo _hi _covered _warned=" "
+    local _re='^(https?)://(\[[^]]*\]|[^/:]*)(:([0-9]+))?'
+    shift
+    [[ "${NET_SHARE}" -eq 0 ]] || return 0
+    for _url in "$@"; do
+        [[ "${_url}" =~ ${_re} ]] || continue
+        _host="${BASH_REMATCH[2]}"
+        _port="${BASH_REMATCH[4]}"
+        if [[ -z "${_port}" ]]; then
+            _port=80
+            [[ "${BASH_REMATCH[1]}" == http ]] || _port=443
+        fi
+        case "${_host}" in
+            localhost | 127.* | "[::1]") ;;
+            *) continue ;;
+        esac
+        [[ "${_warned}" != *" ${_port} "* ]] || continue
+        _covered=0
+        for _spec in ${NET_HOST_PORTS[@]+"${NET_HOST_PORTS[@]}"}; do
+            _spec="${_spec%%:*}"
+            _lo="${_spec%-*}"
+            _hi="${_spec#*-}"
+            [[ "${_port}" -lt "${_lo}" || "${_port}" -gt "${_hi}" ]] || _covered=1
+        done
+        [[ "${_covered}" -eq 0 ]] || continue
+        echo "Warning: ${_launcher}: the OTLP endpoint ${_url} is on the host's loopback, which the sandbox cannot reach; add --host-port ${_port}." >&2
+        _warned+="${_port} "
+    done
+}
+
+# otel_credential_warnings LAUNCHER
+#   Say which of the host's OTLP credentials stay outside the sandbox (headers,
+#   client key and certificate) and that a CA certificate is not supported.
+otel_credential_warnings() {
+    local _launcher="$1" _var
+    for _var in OTEL_EXPORTER_OTLP_HEADERS OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_HEADERS \
+        OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CLIENT_KEY \
+        OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CLIENT_CERTIFICATE; do
+        [[ -z "${!_var:-}" ]] || echo "Warning: ${_launcher}: ${_var} is not passed into the sandbox (credentials stay outside); exports that need it will be refused." >&2
+    done
+    for _var in OTEL_EXPORTER_OTLP{,_LOGS,_TRACES,_METRICS}_CERTIFICATE; do
+        [[ -z "${!_var:-}" ]] || echo "Warning: ${_launcher}: ${_var} is not supported; the exporters trust the system CA store." >&2
+    done
+}
+
+# build_otel_session_env LAUNCHER
+#   Tag every record with the session (OTEL_RESOURCE_ATTRIBUTES, after the
+#   host's: service.instance.id and bwrap.session = BWRAP_SESSION,
+#   bwrap.launcher, user.name) and bound the exports: the host's timeout and
+#   metrics temporality, or else 5 s and cumulative (Prometheus refuses delta
+#   metrics).  Must run after build_net_isolation (which chooses the session
+#   id) and resolve_common_paths.
+build_otel_session_env() {
+    local _launcher="$1" _session _account _attrs _var
+    _session="$(_otel_attr_escape "${_NET_LOG_SESSION}")"
+    _account="$(_otel_attr_escape "${_USER}")"
+    _attrs="service.instance.id=${_session},bwrap.session=${_session},bwrap.launcher=${_launcher},user.name=${_account}"
+    [[ -z "${OTEL_RESOURCE_ATTRIBUTES:-}" ]] || _attrs="${OTEL_RESOURCE_ATTRIBUTES},${_attrs}"
+    BWRAP_ARGS+=(
+        --setenv OTEL_RESOURCE_ATTRIBUTES "${_attrs}"
+        --setenv OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE "${OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE:-cumulative}"
+        --setenv OTEL_EXPORTER_OTLP_TIMEOUT "${OTEL_EXPORTER_OTLP_TIMEOUT:-5000}"
+    )
+    for _var in OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_TIMEOUT \
+        OTEL_EXPORTER_OTLP{,_METRICS}_COMPRESSION; do
+        pass_through_if_set "${_var}"
+    done
 }
 
 # ── Path safety validation ───────────────────────────────────────
