@@ -1890,6 +1890,76 @@ Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 agent tool calls. The outer `bwrap` here is complementary — it scopes
 the entire Codex process tree, not just agent-issued commands.
 
+### Telemetry
+
+`bwcodex` sends Codex's OpenTelemetry logs, traces and metrics wherever the
+launcher's environment says, using the standard OpenTelemetry variables. There
+is no option: telemetry is on when `OTEL_EXPORTER_OTLP_ENDPOINT` (or a
+per-signal `OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_ENDPOINT`) is set and
+`OTEL_SDK_DISABLED` is not `true`, and off otherwise. On a managed host the
+variables would come from the login environment; for a one-off session:
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.org:4318 bwcodex
+```
+
+Codex does not read these variables for its exporters (it takes them from its
+`[otel]` configuration), so the launcher translates them:
+
+| Host variable | What the launcher does |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Base URL for every signal: `/v1/logs`, `/v1/traces` or `/v1/metrics` is appended (not with `grpc`, where it is used as it is) |
+| `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT` | That signal's URL, used as it is; wins over the base URL |
+| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_PROTOCOL` | `http/protobuf` (default) or `http/json` become `otlp-http` with `protocol="binary"` or `"json"`; `grpc` becomes `otlp-grpc`. Anything else: a warning, and that signal is not exported |
+| `OTEL_<SIGNAL>_EXPORTER` | `none` turns that signal off (`otel.<key>="none"`); any list without `otlp` leaves it alone |
+| `OTEL_SDK_DISABLED=true` | Telemetry off |
+| `OTEL_RESOURCE_ATTRIBUTES` | Kept, with the session's tags added after it |
+| `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | Kept; when unset, `5000` (ms) and `cumulative` |
+| `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, `OTEL_EXPORTER_OTLP[_METRICS]_COMPRESSION` | Passed through |
+| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_HEADERS`, `…_CLIENT_KEY`, `…_CLIENT_CERTIFICATE` | **Not** passed into the sandbox (a warning says so): credentials stay outside |
+| `OTEL_EXPORTER_OTLP[_<SIGNAL>]_CERTIFICATE` | Not supported (a warning): the exporters trust the system CA store, or `SSL_CERT_FILE` |
+
+With telemetry on:
+
+| Part | What the launcher adds |
+| --- | --- |
+| Codex options | `-c analytics.enabled=false`, `-c otel.log_sse_deltas=false`, and for each signal with an endpoint `-c otel.exporter=…` (logs), `otel.trace_exporter=…` or `otel.metrics_exporter=…`, for example `{otlp-http={endpoint="https://otel.example.org:4318/v1/logs",protocol="binary"}}`. Signals without an endpoint are left to `config.toml`, except metrics, which the vendor overrides set to `none`; these options come after the vendor overrides, so an explicit metrics exporter wins. Not added to a `--exec` command |
+| Environment | `OTEL_RESOURCE_ATTRIBUTES` (the host's, then `service.instance.id` and `bwrap.session`, both `BWRAP_SESSION`, `bwrap.launcher=bwcodex`, `user.name`), the timeout and temporality above. Also for `--exec` |
+| Sandbox context | One line telling the agent where its telemetry goes |
+
+- **No port is forwarded.** The endpoint is reached like any other network
+  service. A collector on the host's own loopback needs `--host-port PORT`;
+  the launcher warns when the endpoint is on loopback and no `--host-port`
+  covers its port (not with `--share-net`).
+- **What leaves Codex.** The explicit metrics exporter replaces Codex's
+  built-in one to `ab.chatgpt.com`, and `analytics.enabled=false` stops the
+  analytics events to OpenAI (and the built-in metrics even when no metrics
+  endpoint is set). The `[otel]` logs carry more than either:
+  `codex.tool_result` holds the full tool arguments (shell commands, patches)
+  and an output preview, and with ChatGPT login every event holds the user's
+  e-mail. The collector keeps whatever arrives; nothing is redacted on the way.
+- **Streaming fragments are left out.** `otel.log_sse_deltas=false` drops the
+  `codex.sse_event` records for `*.delta` events (in a first trial, 434 of
+  591 log records). Errors, completion events (with token counts) and metrics
+  are still sent.
+- **Credentials.** A collector that needs a header or a client certificate is
+  not supported from inside the sandbox: those values would be readable by
+  the agent. Put authentication in a collector the sandbox reaches without
+  credentials (a per-host agent), not in the tool.
+- **Managed settings win.** An `[otel]` table in `/etc/codex/requirements.toml`
+  overrides the `-c` options; the environment is set either way.
+- **Joining with the network log.** `bwrap.session` equals `BWRAP_SESSION`,
+  so a session's Codex events and its `bwrap-net` records can be matched.
+- **Metrics are cumulative** by default because Prometheus refuses delta
+  metrics. Each Codex process has its own `service.instance.id`, so concurrent
+  sessions do not overwrite each other's counters.
+- **A collector that is down** costs at most the export timeout per batch;
+  Codex does not wait for it to come back.
+- **Proxies.** If `HTTP_PROXY` is passed through, `NO_PROXY` must cover the
+  collector, or the exports go to the proxy.
+
+`tests/test-bwcodex.sh` checks the launcher's side through `--dry-run`.
+
 ## `lib/bwrap_sandbox_lib.sh`
 
 Shared sandbox-building primitives sourced by all `bw*` wrappers. Not
