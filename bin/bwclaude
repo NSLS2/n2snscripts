@@ -121,7 +121,7 @@
 set -euo pipefail
 
 # Source the shared sandbox library.
-SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 # shellcheck source=../lib/bwrap_sandbox_lib.sh
 source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 
@@ -495,6 +495,178 @@ build_managed_claude_paths() {
     fi
 }
 
+# ── Vendor traffic off ───────────────────────────────────────────
+# Switches that stop Claude Code calling Anthropic (or anyone else) on its own
+# (see docs/bw-wrappers.md, "Vendor traffic").  Foundry mode already turns most
+# telemetry off; these cover the rest (updater, model catalogue, marketplace
+# auto-install, changelog) and pin the rest in case the provider changes.
+# They are set twice: as variables (in SANDBOX_ENV, so through env -i, after the
+# host CLAUDE_* forward) and in the "env" block of the managed settings file
+# below (CLAUDE_VENDOR_SETTINGS_SRC), which ranks above the "env" of every user
+# or project settings.json (a plain variable does not).  Keep the two in step:
+# the file is deployed by ansible, the variables are set here.
+#
+# Each variable below has a comment saying what it does and a link to its
+# documentation.  Most link to the Claude Code environment variables reference
+# (one table, so the link has no per-variable anchor); the provider variables
+# link to their provider page.  Checked against Claude Code 2.1.330 on 2026-11-25.
+# Claude Code reads the on/off variables as true for 1, true, yes or on and as
+# false for 0, false, no or off; DISABLE_TELEMETRY, DISABLE_ERROR_REPORTING and
+# CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC are on for any non-empty value.
+CLAUDE_VENDOR_OFF_ENV=(
+    # Use Microsoft Foundry (our AI gateway speaks its protocol) instead of
+    # Anthropic's own API.  https://code.claude.com/docs/en/microsoft-foundry
+    CLAUDE_CODE_USE_FOUNDRY=1
+    # Turns off auto-updates, telemetry, error reporting, /feedback, release
+    # notes, the PR status badge and availability checks such as the fast mode
+    # check.  Any non-empty value turns it on.
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    # Opts out of telemetry (also turns off feature-flag fetching).  Any
+    # non-empty value turns it on.
+    # https://code.claude.com/docs/en/managed-settings#turn-telemetry-off-for-your-organization
+    DISABLE_TELEMETRY=1
+    # Opts out of error reporting.  Any non-empty value turns it on.
+    # https://code.claude.com/docs/en/env-vars
+    DISABLE_ERROR_REPORTING=1
+    # Turns off feature-flag fetching (GrowthBook), which also makes Remote
+    # Control unavailable.
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1
+    # Blocks every update, automatic and manual (`claude update`, `claude
+    # install`), and with it plugin and marketplace auto-update.  Stricter than
+    # DISABLE_AUTOUPDATER.
+    # https://code.claude.com/docs/en/env-vars
+    DISABLE_UPDATES=1
+    # Disables /feedback, Claude-drafted feedback, /bug and /share.
+    # https://code.claude.com/docs/en/env-vars
+    DISABLE_FEEDBACK_COMMAND=1
+    # Disables the "How is Claude doing?" session quality surveys.
+    # https://code.claude.com/docs/en/env-vars
+    # (see also https://code.claude.com/docs/en/data-usage#session-quality-surveys)
+    CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1
+    # Skips the automatic registration of the official plugin marketplace on the
+    # first interactive launch (a download from downloads.claude.ai or GitHub).
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1
+    # Turns off the published model catalogue download from downloads.claude.ai;
+    # the model list stays as compiled in.  Not in the environment variables
+    # reference: read from the Claude Code 2.1.330 binary (0 or off turn it
+    # off).  Related: https://code.claude.com/docs/en/model-config
+    CLAUDE_CODE_MODEL_CATALOG=0
+    # Stops Claude Code fetching claude.ai MCP servers (mcp-proxy.anthropic.com).
+    # The matching settings key is disableClaudeAiConnectors.
+    # https://code.claude.com/docs/en/env-vars
+    ENABLE_CLAUDEAI_MCP_SERVERS=false
+    # Stops /ide installing the IDE extension (and, before v2.1.318, installing
+    # it at start).
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1
+    # Turns off the Artifact tool, which publishes session output to claude.ai.
+    # Once set, no settings file turns it back on.
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_DISABLE_ARTIFACT=1
+    # Hides /login, so nobody signs in to claude.ai or the Console from the
+    # sandbox.
+    # https://code.claude.com/docs/en/env-vars
+    DISABLE_LOGIN_COMMAND=1
+    # Pinned off, not only dropped from the host environment below: the "env"
+    # of a user or project settings.json could set them again.  Another
+    # provider ranks above Foundry (Bedrock does) or replaces it.
+    #
+    # Use Amazon Bedrock.
+    # https://code.claude.com/docs/en/amazon-bedrock
+    CLAUDE_CODE_USE_BEDROCK=0
+    # Use Google Cloud's Agent Platform (Vertex AI).
+    # https://code.claude.com/docs/en/google-vertex-ai
+    CLAUDE_CODE_USE_VERTEX=0
+    # Use an LLM gateway whose credentials the host hands over in a file.  Not
+    # in the environment variables reference: read from the Claude Code 2.1.330
+    # binary, where it ranks above every other provider.  Related:
+    # https://code.claude.com/docs/en/llm-gateway
+    CLAUDE_CODE_USE_GATEWAY=0
+    # Use the Amazon Bedrock Mantle endpoint.
+    # https://code.claude.com/docs/en/amazon-bedrock#use-the-mantle-endpoint
+    CLAUDE_CODE_USE_MANTLE=0
+    # Use Claude Platform on AWS.
+    # https://code.claude.com/docs/en/claude-platform-on-aws
+    CLAUDE_CODE_USE_ANTHROPIC_AWS=0
+    # Use Claude Models on Google Cloud (Anthropic managed).
+    # https://code.claude.com/docs/en/claude-models-on-google-cloud-anthropic-managed
+    CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD=0
+    # Set by host platforms that embed Claude Code and manage provider routing;
+    # for a non-Anthropic provider it also turns Anthropic's own event logging
+    # and feature flags back on, so it is pinned off.
+    # https://code.claude.com/docs/en/env-vars
+    CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=0
+    # Turns on OpenTelemetry metrics and logs export; pinned off.
+    # https://code.claude.com/docs/en/env-vars
+    # (see also https://code.claude.com/docs/en/monitoring-usage)
+    CLAUDE_CODE_ENABLE_TELEMETRY=0
+)
+
+# Host CLAUDE_* variables that would undo the above and are not in
+# CLAUDE_VENDOR_OFF_ENV (the host value of every variable there is replaced by
+# the forced one), dropped after the CLAUDE_* forward.
+CLAUDE_VENDOR_DROP_ENV=(
+    # Would move the managed settings files.  Not in the environment variables
+    # reference: read from the Claude Code 2.1.330 binary, where the code that
+    # uses it is a stub.  Dropped anyway so a later version cannot be pointed at
+    # other managed settings.  Managed settings files:
+    # https://code.claude.com/docs/en/managed-settings
+    CLAUDE_CODE_MANAGED_SETTINGS_PATH
+)
+
+# The managed settings for this sandbox only, deployed by ansible (compliance
+# role, templates/claude-code.bwclaude-settings.json.j2): the "env" block that
+# repeats CLAUDE_VENDOR_OFF_ENV, and the switches that exist only as settings
+# keys (the WebFetch domain check to api.anthropic.com, the plugin directory,
+# claude.ai connectors, artifacts, remote control, the feedback survey).  A
+# managed "env" ranks above the "env" of a user's or project's settings.json,
+# which a plain variable does not.  It is not in /etc/claude-code/managed-settings.d
+# on the host, because every claude there reads that folder and the file forces
+# the AI gateway and turns off /login.  It is mounted read-only at
+# CLAUDE_VENDOR_SETTINGS_PATH, where Claude Code merges
+# /etc/claude-code/managed-settings.d/*.json with managed-settings.json.
+CLAUDE_VENDOR_SETTINGS_SRC=/etc/claude-code/bwclaude/managed-settings.json
+CLAUDE_VENDOR_SETTINGS_PATH=/etc/claude-code/managed-settings.d/50-bwclaude.json
+
+# The two switches that exist only as settings keys and stop a call to
+# Anthropic, in a small managed settings file the launcher writes itself, so
+# they hold even where ansible has not deployed CLAUDE_VENDOR_SETTINGS_SRC yet
+# (the ansible file sets the same keys; both say true):
+#   skipWebFetchPreflight   skips the WebFetch domain check, which sends each
+#                           fetched host name to api.anthropic.com
+#       https://code.claude.com/docs/en/settings-reference#skipwebfetchpreflight
+#       (and https://code.claude.com/docs/en/data-usage#webfetch-domain-safety-check)
+#   disablePluginDirectory  hides the "Anthropic Directory" in /plugin, which
+#                           is fetched from api.anthropic.com; honoured only from
+#                           managed settings.  Not in the documentation: read
+#                           from the Claude Code 2.1.330 binary.  Related:
+#       https://code.claude.com/docs/en/plugins/install
+# It holds no "env" block: until the ansible file is deployed, a user's or
+# project's settings.json can still override the variables.
+CLAUDE_LAUNCHER_SETTINGS_PATH=/etc/claude-code/managed-settings.d/40-bwclaude-launcher.json
+CLAUDE_LAUNCHER_SETTINGS_JSON='{
+    "skipWebFetchPreflight": true,
+    "disablePluginDirectory": true
+}'
+
+# Mount both read-only, so the agent cannot change them: the launcher's file
+# always (from a descriptor), the ansible file when the host has it.  Must run
+# after build_etc_mounts (which sets up /etc).
+build_claude_vendor_settings() {
+    bwrap_fd_from_data "Claude Code managed settings, mounted at ${CLAUDE_LAUNCHER_SETTINGS_PATH}" \
+        "${CLAUDE_LAUNCHER_SETTINGS_JSON}"
+    BWRAP_ARGS+=(
+        --dir /etc/claude-code
+        --dir "${CLAUDE_LAUNCHER_SETTINGS_PATH%/*}"
+        --ro-bind-data "${_BWRAP_FD}" "${CLAUDE_LAUNCHER_SETTINGS_PATH}"
+    )
+    [[ -f "${CLAUDE_VENDOR_SETTINGS_SRC}" ]] || return 0
+    build_managed_ro_bind "${CLAUDE_VENDOR_SETTINGS_SRC}" "${CLAUDE_VENDOR_SETTINGS_PATH}"
+}
+
 # ── Claude env vars ──────────────────────────────────────────────
 build_claude_env() {
     # NOTE: bwclaude is hard-wired for the NSLS-II AIFAPIM/foundry gateway.
@@ -548,6 +720,14 @@ build_claude_env() {
 
     # Forward any host CLAUDE_* env vars (incl. user overrides for verbosity, etc.).
     forward_env_by_prefix CLAUDE_
+    # Drop the host value of every variable forced below (so it is not set
+    # twice) and the ones that would undo them.
+    local _entry
+    local -a _drop=("${CLAUDE_VENDOR_DROP_ENV[@]}")
+    for _entry in "${CLAUDE_VENDOR_OFF_ENV[@]}"; do
+        _drop+=("${_entry%%=*}")
+    done
+    drop_sandbox_env "${_drop[@]}"
 
     # A host CLAUDE_CONFIG_DIR is forwarded above as written; point it at the
     # canonical directory the mounts were built on (--setenv: last one wins).
@@ -565,7 +745,8 @@ build_claude_env() {
 
     # Enforce after the loop so host env cannot override these.
     BWRAP_ARGS+=(--setenv CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS 1)
-    BWRAP_ARGS+=(--setenv CLAUDE_CODE_USE_FOUNDRY 1)
+    # Includes CLAUDE_CODE_USE_FOUNDRY=1; see CLAUDE_VENDOR_OFF_ENV.
+    SANDBOX_ENV+=("${CLAUDE_VENDOR_OFF_ENV[@]}")
 
     # In foundry mode the haiku model used for background tasks defaults to a
     # date-pinned ID that the foundry proxy may not recognise.  Override with
@@ -611,7 +792,9 @@ build_claude_bin_mount() {
 # after build_claude_env (which may prepend --debug --verbose).
 build_claude_context() {
     # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
-    SANDBOX_CONTEXT_NOTES=()
+    SANDBOX_CONTEXT_NOTES=(
+        "The launcher turns off Claude Code's own calls to Anthropic (telemetry, error reports, feature flags, updates, model catalogue, plugin marketplace auto-install and directory, the WebFetch domain check, claude.ai login and connectors) with a read-only managed settings file, \`${CLAUDE_VENDOR_SETTINGS_PATH}\`, when the host has deployed it. Do not sign in to claude.ai, install plugins or marketplaces, or change those variables or settings to turn them back on."
+    )
     build_sandbox_context bwclaude
     [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
 
@@ -660,6 +843,7 @@ main() {
     build_etc_mounts
     build_net_isolation
     build_managed_claude_paths
+    build_claude_vendor_settings
     build_home_tmpfs
     build_workdir_mount
     build_claude_home_mount
@@ -694,4 +878,7 @@ main() {
     fi
 }
 
-main "$@"
+# Run only when executed, so tests can source this file.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

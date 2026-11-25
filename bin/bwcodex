@@ -138,7 +138,7 @@
 set -euo pipefail
 
 # Source the shared sandbox library.
-SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 # shellcheck source=../lib/bwrap_sandbox_lib.sh
 source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 
@@ -563,6 +563,12 @@ build_codex_env() {
     # CODEX_API_KEY, CODEX_ACCESS_TOKEN, CODEX_CA_CERTIFICATE, and any
     # user-defined CODEX_* overrides in a single pass.
     forward_env_by_prefix CODEX_
+    # CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG makes the app-server ignore the
+    # admin policy in /etc/codex (requirements.toml).  Release builds ignore it
+    # (it is read only with debug assertions), but it is dropped so a debug or
+    # later build cannot be told to.  Not in the documentation; source:
+    # https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/app-server/src/main.rs
+    drop_sandbox_env CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG
 
     # --debug wrapper flag: force verbose logging regardless of host env.
     if [[ "${DEBUG_MODE}" -eq 1 ]]; then
@@ -613,7 +619,9 @@ _codex_sets_developer_instructions() {
 
 build_codex_context() {
     # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
-    SANDBOX_CONTEXT_NOTES=()
+    SANDBOX_CONTEXT_NOTES=(
+        "The launcher turns off Codex's own calls to OpenAI that are not login or the model (analytics and metrics, feedback uploads, update check, plugins, apps and connectors, the background server) with \`-c\` overrides. Do not turn them back on or start \`codex app-server\` yourself."
+    )
     build_sandbox_context bwcodex
     [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
 
@@ -644,6 +652,59 @@ build_codex_context() {
         return 0
     fi
     TOOL_ARGS=(-c "developer_instructions=${_toml}" ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"})
+}
+
+# ── Vendor traffic off ───────────────────────────────────────────
+# Settings that stop Codex calling OpenAI (or anyone else) on its own, given as
+# -c overrides: they rank above the user's config.toml, profiles and a
+# project's .codex/config.toml (see docs/bw-wrappers.md, "Vendor traffic").
+# Login, API keys and the model provider are not touched.  Each setting has a
+# comment saying what it does and a link to its documentation: the config.toml
+# reference, https://developers.openai.com/codex/config-reference#configtoml
+# (one table, so the link has no per-key anchor), checked on 2026-11-25 against
+# Codex 0.171.0.
+CODEX_VENDOR_OFF_ARGS=(
+    # Turns off analytics: the built-in Statsig metrics exporter (OTLP metrics
+    # to ab.chatgpt.com) and the analytics events to chatgpt.com.  Explicit
+    # OTLP exporters are not affected.
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c analytics.enabled=false
+    # Selects no OpenTelemetry metrics exporter (the default, statsig, follows
+    # analytics.enabled), so no metrics are sent anywhere.
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c 'otel.metrics_exporter="none"'
+    # Turns off /feedback submissions (uploaded to Sentry).
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c feedback.enabled=false
+    # Turns off the update check at start (GitHub releases, Homebrew, npm).
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c check_for_update_on_startup=false
+    # Stops the CLI starting the shared background app-server, which does not
+    # get these -c overrides and so would send metrics; Codex runs its server in
+    # the same process instead.  Not in the reference: a feature flag, on by
+    # default, in the Codex 0.171.0 source,
+    # https://github.com/openai/codex/blob/rust-v0.171.0/codex-rs/features/src/lib.rs
+    -c features.daemon_auto_start=false
+    # Turns off plugins, and with them the curated marketplace sync from
+    # github.com/openai/plugins and chatgpt.com.  Can be turned back on if
+    # requested.
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c features.plugins=false
+    # Turns off the remote plugin catalog (chatgpt.com, with a ChatGPT login).
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c features.remote_plugin=false
+    # Turns off app (connector) integrations and their directory on
+    # chatgpt.com.
+    # https://developers.openai.com/codex/config-reference#configtoml
+    -c features.apps=false
+)
+
+# Prepend CODEX_VENDOR_OFF_ARGS to the codex command line (not to an --exec
+# command, which is not codex).  The user's own -c on the command line comes
+# later and so still wins.
+build_codex_vendor_overrides() {
+    [[ -z "${TEST_CMD}" ]] || return 0
+    TOOL_ARGS=("${CODEX_VENDOR_OFF_ARGS[@]}" ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"})
 }
 
 main() {
@@ -697,6 +758,7 @@ main() {
     build_env_vars
     build_codex_env
     build_codex_context
+    build_codex_vendor_overrides
 
     # Mask dangerous binaries as the very last step: a mask is hidden by any
     # later bind that covers it (e.g. --ro-path /usr or /usr/bin).
@@ -710,4 +772,7 @@ main() {
     fi
 }
 
-main "$@"
+# Run only when executed, so tests can source this file.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

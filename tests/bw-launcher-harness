@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Run the main() of bwopencode, bwclaude or bwcodex with the change tests need,
+# so they can be dry-run on a development machine: resolve_bwrap_bin accepts
+# the bwrap there, which is not owned by root (the library's check is not
+# weakened for real runs).
+#
+#   tests/bw-launcher-harness LAUNCHER --dry-run [launcher options]
+#
+# --dry-run is required: without it the launcher would start a real sandbox
+# with a bwrap the production check rejects.
+set -euo pipefail
+here="$(dirname "$(readlink -f "$0")")"
+launcher="${1:-}"
+case "${launcher}" in
+bwopencode | bwclaude | bwcodex) ;;
+*)
+	echo "bw-launcher-harness: unknown launcher: ${launcher}" >&2
+	exit 2
+	;;
+esac
+shift
+if [[ "${1:-}" != --dry-run ]]; then
+	echo "bw-launcher-harness: the first launcher option must be --dry-run" >&2
+	exit 2
+fi
+# shellcheck source=/dev/null
+source "${here}/../bin/${launcher}"
+resolve_bwrap_bin() {
+	echo /usr/bin/bwrap
+}
+# bwclaude: the managed settings file ansible deploys on a host (HARNESS_CLAUDE_VENDOR_SETTINGS,
+# an empty value or an unset one leaves the real path).
+# shellcheck disable=SC2034  # read by bwclaude's functions
+if [[ "${launcher}" == bwclaude && -n "${HARNESS_CLAUDE_VENDOR_SETTINGS:-}" ]]; then
+	CLAUDE_VENDOR_SETTINGS_SRC="${HARNESS_CLAUDE_VENDOR_SETTINGS}"
+fi
+main "$@"

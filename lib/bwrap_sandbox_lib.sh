@@ -1027,6 +1027,34 @@ forward_env_by_prefix() {
     done < <(compgen -e)
 }
 
+# drop_sandbox_env NAME...
+#   Remove every NAME=VALUE entry for the given names from SANDBOX_ENV, for
+#   host variables that a prefix forward (forward_env_by_prefix) passed on but
+#   that would undo a setting the launcher forces.  In --dry-run the names
+#   removed (never values) are printed to stderr.
+drop_sandbox_env() {
+    local _entry _name _drop
+    local -a _kept=() _dropped=()
+    for _entry in ${SANDBOX_ENV[@]+"${SANDBOX_ENV[@]}"}; do
+        _drop=0
+        for _name in "$@"; do
+            if [[ "${_entry%%=*}" == "${_name}" ]]; then
+                _drop=1
+                break
+            fi
+        done
+        if [[ "${_drop}" -eq 1 ]]; then
+            _dropped+=("${_entry%%=*}")
+        else
+            _kept+=("${_entry}")
+        fi
+    done
+    SANDBOX_ENV=(${_kept[@]+"${_kept[@]}"})
+    if [[ "${DRY_RUN:-0}" -eq 1 && ${#_dropped[@]} -gt 0 ]]; then
+        printf 'Note: dropped host variables that would turn vendor traffic back on (names only): %s\n' "${_dropped[*]}" >&2
+    fi
+}
+
 # ── Path safety validation ───────────────────────────────────────
 
 # _is_prefix_of A B

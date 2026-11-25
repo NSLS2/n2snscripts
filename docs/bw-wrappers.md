@@ -917,6 +917,65 @@ options, `GH_TOKEN_*`).
   value `REDACTED`. Only the printed text is redacted; the real launch passes
   the real values.
 
+## Vendor traffic
+
+The agents are meant to reach the AI gateway for models. Each tool also calls its
+own vendor on its own: model catalogues, update checks, telemetry, feature flags,
+plugin marketplaces. The launchers turn every such call off that has a switch, no
+matter how harmless it looks. What is essential stays: the gateway, NSLS-II
+services, source and package hosts (GitHub, npm, PyPI, conda) and documentation.
+Codex keeps its login and API keys, because the lab provides Codex keys outside
+the gateway. `bwcopilot` is not covered (GitHub is an enterprise vendor).
+
+Each launcher sets the switches in the settings layer that ranks above the
+user's and the repository's own settings, after the host variables, so a host or
+project value cannot turn them back on:
+
+| Launcher | Where | Switches |
+| --- | --- | --- |
+| `bwopencode2`, `bwopenchamber` | environment | `OPENCODE_DISABLE_MODELS_FETCH=1` (the model catalogue from `models.opencode.ai`, fetched at start and every 5 minutes; the built-in catalogue is used instead), `OPENCODE_DISABLE_AUTOUPDATE=1` (OpenCode 2 ignores the managed `"autoupdate": false`), `OPENCODE_DISABLE_FREE_MODELS=1` |
+| `bwopencode` | environment | `OPENCODE_DISABLE_MODELS_FETCH=1` (hourly in OpenCode 1), `OPENCODE_DISABLE_AUTOUPDATE=1`; host switches that turn on web search through Exa or Parallel (including `OPENCODE_EXPERIMENTAL`) and `OPENCODE_ALWAYS_NOTIFY_UPDATE` are dropped |
+| all OpenCode launchers | `OPENCODE_CONFIG_CONTENT` (always set, also with `--exec`) | `"disabled_providers": ["opencode"]` (the hosted provider at `opencode.ai/inference/...`), `"share": "disabled"`, `"autoupdate": false` |
+| `bwopenchamber` | environment | `OPENCHAMBER_UPDATE_API_URL=http://127.0.0.1:9/` (the update check goes to the discard port of the sandbox's own loopback), besides enterprise mode and `OPENCHAMBER_PUSH_RELAY_DISABLED=true` |
+| `bwclaude` | the same variables in the sandbox environment, and a managed settings file deployed by ansible (`/etc/claude-code/bwclaude/managed-settings.json`, compliance role) that the launcher mounts read-only at `/etc/claude-code/managed-settings.d/50-bwclaude.json`; a small managed settings file the launcher writes itself, mounted read-only at `/etc/claude-code/managed-settings.d/40-bwclaude-launcher.json`, with only `skipWebFetchPreflight` and `disablePluginDirectory`, so the two calls that have no variable are off even before ansible deploys its file (until then a `settings.json` can still override the variables) | `env`: `CLAUDE_CODE_USE_FOUNDRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1`, `DISABLE_UPDATES=1`, `DISABLE_FEEDBACK_COMMAND=1`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`, `CLAUDE_CODE_MODEL_CATALOG=0`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`, `CLAUDE_CODE_DISABLE_ARTIFACT=1`, `DISABLE_LOGIN_COMMAND=1`, and `0` for every other provider switch (`CLAUDE_CODE_USE_{BEDROCK,VERTEX,GATEWAY,MANTLE,ANTHROPIC_AWS,ANTHROPIC_GOOGLE_CLOUD}`), `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` and `CLAUDE_CODE_ENABLE_TELEMETRY`, so a user or project `settings.json` cannot select another provider or turn telemetry on (the managed file repeats them in its `env`, which does outrank a `settings.json`); settings in the managed file: `skipWebFetchPreflight` (the WebFetch domain check, which sends each host name to `api.anthropic.com`), `disablePluginDirectory`, `disableClaudeAiConnectors`, `enableArtifact: false`, `disableRemoteControl`, `feedbackSurveyRate: 0` |
+| `bwclaude` | host variables replaced or dropped | the host value of every variable above is replaced by the forced one (including the provider switches, `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` and `CLAUDE_CODE_ENABLE_TELEMETRY`); `CLAUDE_CODE_MANAGED_SETTINGS_PATH` is dropped |
+| `bwcodex` | `-c` overrides before the user's arguments (not for `--exec`) | `analytics.enabled=false` and `otel.metrics_exporter="none"` (metrics to `ab.chatgpt.com`, analytics events to `chatgpt.com`), `feedback.enabled=false`, `check_for_update_on_startup=false`, `features.daemon_auto_start=false` (the background server would not get the overrides; Codex runs its server in-process instead), `features.plugins=false`, `features.remote_plugin=false`, `features.apps=false`; host `CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG` is dropped |
+
+Why these layers: a variable alone is not enough for Claude Code, because the
+`env` block of a user's `~/.claude/settings.json` overrides inherited variables
+(an empty `CLAUDE_CODE_USE_FOUNDRY` would fall back to Anthropic's own API and
+turn its telemetry back on); managed settings rank above it. For Codex, `-c`
+ranks above the user's `config.toml`, profiles and a project's
+`.codex/config.toml`, and `analytics.enabled` cannot be pinned in
+`requirements.toml`. `OPENCODE_CONFIG_CONTENT` is the last config layer OpenCode 2
+applies.
+
+What the user loses: in-app updates and update notices (the installs are
+managed), model lists newer than the installed release, OpenCode's hosted and
+free models, OpenChamber's update prompt, Claude Code's `/login`, plugin
+marketplace auto-install and directory, `/feedback`, the PR status badge and
+`/release-notes`, and Codex plugins, apps and connectors (they can be turned
+back on if requested). Explicit `-c` arguments a user gives `bwcodex` come after
+the launcher's and still win. OpenCode 1's language server downloads (from
+GitHub) are left on.
+
+What is not stopped here, because the tool has no switch: OpenChamber's fallback
+update check to the npm registry and the release notes it then fetches, and its
+`models.dev` lookups; Codex's announcement fetch from `raw.githubusercontent.com`;
+OpenCode's tree-sitter grammar downloads. A process the agent starts itself can
+also change these variables. Refusing vendor host names in the DNS relay is the
+next step.
+
+Checked against OpenCode 1.19.6 and 2.4.1, OpenChamber 2.8.0, Claude Code
+2.1.330 and Codex 0.171.0, by reading the installed binaries and Codex's source.
+**Tests:** `tests/test-vendor-traffic.sh` (through `--dry-run`, with
+`tests/bw-launcher-harness`) for `bwopencode`, `bwopencode2`, `bwclaude` and
+`bwcodex`; `tests/test-bwopenchamber.sh` for `bwopenchamber`.
+On a host, confirm with the network log ([Reading the network log](#reading-the-network-log)):
+after a session of more than 15 minutes, no `models.opencode.ai`, `opencode.ai`,
+`api.openchamber.dev`, `api.anthropic.com`, `downloads.claude.ai` or
+`ab.chatgpt.com` lookups from the matching launcher.
+
 ## `bwopencode`
 
 Launches [opencode](https://opencode.ai) inside a bubblewrap sandbox.
@@ -951,15 +1010,20 @@ config or permissions and bypass the managed config), `OPENCODE_AUTH_CONTENT`,
 `OPENCODE_DB` / `OPENCODE_*_DB`, `OPENCODE_MODELS_URL` / `OPENCODE_MODELS_PATH`,
 and path or URL overrides.
 
-Forwarded: `OPENCODE_DISABLE_{AUTOCOMPACT,AUTOUPDATE,CLAUDE_CODE,
+Forwarded: `OPENCODE_DISABLE_{AUTOCOMPACT,CLAUDE_CODE,
 CLAUDE_CODE_PROMPT,CLAUDE_CODE_SKILLS,DEFAULT_PLUGINS,EMBEDDED_WEB_UI,
-EXTERNAL_SKILLS,FFF,LSP_DOWNLOAD,MODELS_FETCH,MOUSE,PROJECT_CONFIG,PRUNE,
-TERMINAL_TITLE}`, `OPENCODE_ENABLE_{EXA,EXPERIMENTAL_MODELS,PARALLEL,
-QUESTION_TOOL}`, `OPENCODE_EXPERIMENTAL`, the `OPENCODE_EXPERIMENTAL_*`
-feature flags listed in the `_OPENCODE_ENV_ALLOWLIST` array in
-`bin/bwopencode` (including `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX`),
-`OPENCODE_ALWAYS_NOTIFY_UPDATE`, `OPENCODE_FAST_BOOT`, `OPENCODE_LOG_LEVEL`,
-`OPENCODE_PRINT_LOGS`, `OPENCODE_PURE`, and `OPENCODE_SHOW_TTFD`.
+EXTERNAL_SKILLS,FFF,LSP_DOWNLOAD,MOUSE,PROJECT_CONFIG,PRUNE,
+TERMINAL_TITLE}`, `OPENCODE_ENABLE_{EXPERIMENTAL_MODELS,QUESTION_TOOL}`, the
+`OPENCODE_EXPERIMENTAL_*` feature flags listed in the `_OPENCODE_ENV_ALLOWLIST`
+array in `bin/bwopencode` (including `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX`),
+`OPENCODE_FAST_BOOT`, `OPENCODE_LOG_LEVEL`, `OPENCODE_PRINT_LOGS`,
+`OPENCODE_PURE`, and `OPENCODE_SHOW_TTFD`. Not forwarded because of the
+vendor-traffic policy ([Vendor traffic](#vendor-traffic)): the switches the
+launcher forces (`OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_MODELS_FETCH`),
+web search through a third party (`OPENCODE_ENABLE_EXA`,
+`OPENCODE_EXPERIMENTAL_EXA`, `OPENCODE_ENABLE_PARALLEL`,
+`OPENCODE_EXPERIMENTAL_PARALLEL`, and `OPENCODE_EXPERIMENTAL`, which also turns
+Exa on) and `OPENCODE_ALWAYS_NOTIFY_UPDATE`.
 `OPENCODE_DISABLE_PROJECT_CONFIG` only disables a repository's own
 `opencode.json` (stricter; it cannot override `/etc/opencode`).
 `OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX` is a numeric output limit; because
@@ -1136,11 +1200,11 @@ should list the holder.
   rest of the config directory is.
 - **`OPENCODE_*` environment variables**: only this allowlist is passed
   through; every other `OPENCODE_*` variable is dropped:
-  `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_FILEWATCHER`,
-  `OPENCODE_FILEWATCHER_DISABLE`, `OPENCODE_DISABLE_MODELS_FETCH`,
+  `OPENCODE_DISABLE_FILEWATCHER`, `OPENCODE_FILEWATCHER_DISABLE`,
   `OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`,
   `OPENCODE_DISABLE_FFF`, `OPENCODE_DISABLE_PROJECT_CONFIG`,
-  `OPENCODE_LOG_LEVEL`, `OPENCODE_PRINT_LOGS`. The
+  `OPENCODE_LOG_LEVEL`, `OPENCODE_PRINT_LOGS`. The vendor-traffic switches are
+  forced instead ([Vendor traffic](#vendor-traffic)). The
   variables that matter most are the server passwords (`OPENCODE_PASSWORD`,
   `OPENCODE_SERVER_PASSWORD`): an agent holding one, with a route to an
   unsandboxed server on port 49374, could run tools outside the sandbox. The
@@ -1572,6 +1636,10 @@ library is a follow-up.
   and `OPENCHAMBER_PUSH_RELAY_DISABLED=true` are also set, so that if the file were
   missing the server would fail closed (enterprise mode refuses a network address
   without `allowNetworkAccess`) and not run unpinned.
+- **Vendor traffic.** The update check is pointed at an address that does not
+  answer (`OPENCHAMBER_UPDATE_API_URL`), and the OpenCode switches of
+  `bwopencode2` apply to OpenChamber's `opencode serve`. See
+  [Vendor traffic](#vendor-traffic) for what OpenChamber still fetches.
 - **Why a file and not environment variables.** Without a policy file, a saved
   `opencodeBinary` in OpenChamber's `settings.json` overrides `OPENCODE_BINARY`.
   That file is in the persistent data directory, which the agent can write, so the
@@ -1727,6 +1795,9 @@ mode. The wrapper forces `CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
 The legacy `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars are *not*
 honored in foundry mode and the wrapper no longer sets them.
 
+Claude Code's own calls to Anthropic are turned off with a generated managed
+settings file; `/login` is disabled with them. See [Vendor traffic](#vendor-traffic).
+
 Additional options:
 
 | Option | Effect |
@@ -1798,8 +1869,12 @@ Two approved auth paths (configured in `~/.codex/config.toml`):
   tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
   that file persist across sandbox invocations.
 
+Codex's own calls to OpenAI that are not login or the model are turned off with
+`-c` overrides, including the automatic start of the background server (daemon);
+see [Vendor traffic](#vendor-traffic).
+
 The wrapper keeps `~/.codex/packages` in its ephemeral Codex home. When the
-daemon starts, Codex copies its package from the system CLI, which the wrapper
+daemon starts (only if a user turns `features.daemon_auto_start` back on), Codex copies its package from the system CLI, which the wrapper
 mounts read-only with its metadata and resources. An ephemeral
 `app-server-daemon/settings.json` disables automatic daemon package updates.
 The package copy is discarded when the sandbox exits.

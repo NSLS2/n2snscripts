@@ -2,6 +2,7 @@
 tools-used:
   - OpenCode
 models-used:
+  - claude-auto
   - claude-fable-5-2
   - claude-opus-4-8
   - claude-opus-5-5
@@ -23,7 +24,7 @@ scope:
     Shell wrapper scripts (bin/, lib/), the `azoidcapp` Python helper,
     documentation (docs/), and CI/lint configuration — all with human
     review and validation.
-last-updated: 2026-11-16
+last-updated: 2026-11-25
 ---
 
 # AI Disclosure

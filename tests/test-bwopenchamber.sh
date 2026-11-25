@@ -113,6 +113,12 @@ check 'mounts the install read-only' contains "${OUT}" "--ro-bind ${T}/app ${T}/
 check 'enterprise mode is on' contains "${OUT}" 'OPENCHAMBER_ENTERPRISE_MODE=1'
 check 'network access is not granted through the environment (the policy file does it)' [ "$(env_lines "${OUT}" OPENCHAMBER_ALLOW_NETWORK_ACCESS)" -eq 0 ]
 check 'the push relay is off' contains "${OUT}" 'OPENCHAMBER_PUSH_RELAY_DISABLED=true'
+check 'the update check goes nowhere' contains "${OUT}" 'OPENCHAMBER_UPDATE_API_URL=http://127.0.0.1:9/'
+for _v in OPENCODE_DISABLE_MODELS_FETCH OPENCODE_DISABLE_AUTOUPDATE OPENCODE_DISABLE_FREE_MODELS; do
+    check "OpenCode vendor traffic is off: ${_v}=1" contains "${OUT}" "  ${_v}=1 "
+done
+check 'OPENCODE_CONFIG_CONTENT denies the hosted opencode provider' contains "${OUT}" 'disabled_providers\":\[\"opencode\"\]'
+check 'the agent is told about vendor services' contains "${OUT}" 'each calls a vendor service'
 check 'OpenCode is the installed binary' contains "${OUT}" "OPENCODE_BINARY=${T}/oc2/opencode.exe"
 check 'the UI password is set and hidden' contains "${OUT}" "OPENCHAMBER_UI_PASSWORD='REDACTED'"
 check 'a sign-in signing key is set and hidden' contains "${OUT}" "OPENCODE_JWT_SECRET='REDACTED'"

@@ -1702,6 +1702,60 @@ build_opencode2_install_mount() {
     fi
 }
 
+# Switches that stop OpenCode 2 calling its vendor on its own, forced into the
+# sandbox by build_opencode2_env (bwopenchamber uses them too).  Each has a
+# comment saying what it does and a link to its documentation.  The OpenCode 2
+# documentation (https://opencode.ai/docs/) does not list the first two; they
+# are the OpenCode 1 variables, documented for OpenCode 1 and read with the
+# same meaning by the OpenCode 2.4.1 binary.  Checked on 2026-11-25.
+OC2_VENDOR_OFF_ENV=(
+    # Stops downloading the model catalogue from models.opencode.ai (at start
+    # and then every 5 minutes); the catalogue built into the binary is used.
+    # https://opencode.ai/v1/docs/cli/#environment-variables
+    OPENCODE_DISABLE_MODELS_FETCH=1
+    # Turns off the update check and notices (opencode.ai/update/api/...).
+    # OpenCode 2 reads the "update" config key only from the user's own config
+    # directory, so the managed "autoupdate": false does not stop it.
+    # https://opencode.ai/v1/docs/cli/#environment-variables
+    OPENCODE_DISABLE_AUTOUPDATE=1
+    # Hides OpenCode's free hosted models (the "opencode" provider at
+    # opencode.ai/inference/...).
+    # https://opencode.ai/docs/models/#free-models
+    OPENCODE_DISABLE_FREE_MODELS=1
+)
+
+# Config keys with the same purpose, passed in OPENCODE_CONFIG_CONTENT (the last
+# config layer OpenCode 2 applies) so they hold even if a user or project config
+# says otherwise, and do not depend on the managed /etc/opencode config.
+#   OPENCODE_CONFIG_CONTENT  inline JSON config, applied over the user's
+#       https://opencode.ai/v1/docs/cli/#environment-variables
+#   "disabled_providers": ["opencode"]  refuses the hosted "opencode" provider
+#       (opencode.ai/inference/...); only a deny is added.  OpenCode 2 turns it
+#       into a provider deny policy.
+#       https://opencode.ai/v1/docs/config/#disabled-providers
+#       https://opencode.ai/docs/migrate-v1/#supported-fields-without-direct-native-equivalents
+#   "share": "disabled"  turns off sharing sessions to opncd.ai.
+#       https://opencode.ai/v1/docs/config/ (section "Sharing")
+#   "autoupdate": false  turns off update checks and notices; OpenCode 2 maps
+#       it to "update": "disable".
+#       https://opencode.ai/v1/docs/config/#autoupdate
+#       https://opencode.ai/docs/config/#updates
+OC_VENDOR_OFF_CONFIG='"disabled_providers":["opencode"],"share":"disabled","autoupdate":false'
+
+# opencode_config_content [INSTRUCTIONS-FILE]
+#   Print the OPENCODE_CONFIG_CONTENT value: the vendor-off keys, and an
+#   "instructions" list with INSTRUCTIONS-FILE when it is given and non-empty.
+#   Fails when the path cannot be written as JSON.
+opencode_config_content() {
+    local _path_json
+    if [[ -n "${1:-}" ]]; then
+        _path_json="$(_bwrap_json_quote "$1")" || return 1
+        printf '{%s,"instructions":[%s]}' "${OC_VENDOR_OFF_CONFIG}" "${_path_json}"
+    else
+        printf '{%s}' "${OC_VENDOR_OFF_CONFIG}"
+    fi
+}
+
 # Must run AFTER build_env_vars.  No XDG_* override is set: OpenCode 2 finds
 # its directories at the standard locations they are mounted at.
 build_opencode2_env() {
@@ -1709,11 +1763,12 @@ build_opencode2_env() {
 
     # Allowlist of OPENCODE_* variables that may enter the sandbox.
     # Do NOT add anything that carries a secret, a port, a file path or a URL.
+    # The vendor-traffic switches (OPENCODE_DISABLE_MODELS_FETCH,
+    # OPENCODE_DISABLE_AUTOUPDATE) are not listed: they are forced below, see
+    # OC2_VENDOR_OFF_ENV for what they do and their documentation.
     local -a _OC2_ENV_ALLOWLIST=(
-        OPENCODE_DISABLE_AUTOUPDATE
         OPENCODE_DISABLE_FILEWATCHER
         OPENCODE_FILEWATCHER_DISABLE
-        OPENCODE_DISABLE_MODELS_FETCH
         OPENCODE_DISABLE_CLAUDE_CODE
         OPENCODE_DISABLE_CLAUDE_CODE_SKILLS
         OPENCODE_DISABLE_FFF
@@ -1755,6 +1810,15 @@ build_opencode2_env() {
         printf 'bwopencode2: dry-run: dropped host OPENCODE_* variables (not in allowlist): %s\n' "${_dropped[*]}" >&2
     fi
 
+    # Vendor traffic off (see docs/bw-wrappers.md, "Vendor traffic"), after the
+    # host variables so none of them can turn it back on:
+    #   - the model catalogue from models.opencode.ai, fetched at start and then
+    #     every 5 minutes (the built-in catalogue is used instead);
+    #   - the update check to opencode.ai, which OpenCode 2 runs even with
+    #     "autoupdate": false in the managed config;
+    #   - the free models of the hosted "opencode" provider.
+    SANDBOX_ENV+=("${OC2_VENDOR_OFF_ENV[@]}")
+
     # --serve: the password of the server this sandbox itself runs.  It is set
     # here, after the host variables were dropped above, so it is the only
     # OPENCODE_PASSWORD the sandbox sees and never one of the host's.
@@ -1772,12 +1836,16 @@ build_opencode2_env() {
 # ── Sandbox context ──────────────────────────────────────────────
 # Mount the context file (see build_sandbox_context) and make OpenCode 2 load
 # it.  OPENCODE_CONFIG_CONTENT is an inline config layered over the user's:
-# its "instructions" list is added to theirs, not substituted for it.  Any
-# host OPENCODE_CONFIG_CONTENT is dropped by build_opencode2_env, so this is
-# the only value the sandbox sees.  Must run after build_opencode2_env.
+# its "instructions" list is added to theirs, not substituted for it, and it
+# also carries the vendor-off keys (OC_VENDOR_OFF_CONFIG).  Any host
+# OPENCODE_CONFIG_CONTENT is dropped by build_opencode2_env, so this is the
+# only value the sandbox sees.  Must run after build_opencode2_env.
+OC_VENDOR_NOTE="The launcher turns off OpenCode's own calls to its vendor (opencode.ai, models.opencode.ai: model catalogue, update check, hosted and free models). Do not sign in to OpenCode's hosted services (Console, Zen, Go), run \`opencode upgrade\`, or change the \`OPENCODE_DISABLE_*\` variables or \`OPENCODE_CONFIG_CONTENT\` to turn them back on."
+
 build_opencode2_context() {
     # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
     SANDBOX_CONTEXT_NOTES=(
+        "${OC_VENDOR_NOTE}"
         "Only run \`opencode2\` with \`--standalone\`. Without it the CLI talks to a shared background service (port 49374) that runs tools OUTSIDE this sandbox."
         "Plan mode writes plan files to \`~/.opencode/plan/\`, which is not mounted: they are lost at exit unless the plan-mirror plugin keeps them."
     )
@@ -1787,14 +1855,23 @@ build_opencode2_context() {
         )
     fi
     build_sandbox_context bwopencode2
-    [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
+    set_opencode_config_content bwopencode2
+}
 
-    local _path_json
-    if ! _path_json="$(_bwrap_json_quote "${SANDBOX_CONTEXT_PATH}")"; then
-        echo "Warning: bwopencode2: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
-        return 0
+# set_opencode_config_content LAUNCHER
+#   Add OPENCODE_CONFIG_CONTENT to the sandbox: always the vendor-off keys, and
+#   the sandbox context file when there is one and OpenCode itself is run (not
+#   --exec).  Must run after build_sandbox_context.
+set_opencode_config_content() {
+    local _file="" _content
+    if [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]]; then
+        _file="${SANDBOX_CONTEXT_PATH}"
     fi
-    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={\"instructions\":[${_path_json}]}")
+    if ! _content="$(opencode_config_content "${_file}")"; then
+        echo "Warning: $1: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
+        _content="$(opencode_config_content)"
+    fi
+    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT=${_content}")
 }
 
 # ═══════════════════════════════════════════════════════════════════

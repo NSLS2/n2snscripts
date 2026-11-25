@@ -613,6 +613,14 @@ build_openchamber_env() {
         "OPENCHAMBER_DATA_DIR=${OCH_DATA_DIR}"
         "OPENCHAMBER_ENTERPRISE_MODE=1"
         "OPENCHAMBER_PUSH_RELAY_DISABLED=true"
+        # Overrides the update-check API endpoint (api.openchamber.dev).  It
+        # points at the discard port of the sandbox's own loopback, so the
+        # check fails at once and reaches nothing.  OpenChamber has no off
+        # switch for it; enterprise mode already keeps the install ID out of
+        # it.  It then falls back to the npm registry (no switch).
+        # https://docs.openchamber.dev/environment#openchamber_update_api_url
+        # (checked on 2026-11-25)
+        "OPENCHAMBER_UPDATE_API_URL=http://127.0.0.1:9/"
         "OPENCODE_BINARY=${OC2_INSTALL_BIN}"
     )
     if [[ "${OCH_SERVE}" -eq 1 ]]; then
@@ -631,16 +639,11 @@ build_opencode2_context() {
         "Do not sign in to GitHub, add SSH keys or tokens in OpenChamber: they would be stored where this agent can read them. Read-only \`GH_TOKEN_*\` variables are passed in with \`--github-tokens\`."
         "OpenChamber puts its own credentials into the environment this agent inherits (\`OPENCHAMBER_UI_PASSWORD\`, \`OPENCODE_PASSWORD\`, \`OPENCODE_SERVER_PASSWORD\`, \`OPENCODE_JWT_SECRET\`). They are the human user's controls over this session: never read, print or use them, and do not call the OpenChamber or OpenCode HTTP APIs of this session with them."
         "Plan mode writes plan files to \`~/.opencode/plan/\`, which is not mounted: they are lost at exit unless the plan-mirror plugin keeps them."
+        "${OC_VENDOR_NOTE}"
+        "OpenChamber's update check is pointed at an address that does not answer. Do not connect OpenChamber to Linear, GitHub or GitLab, share pages, start tunnels, browse themes or turn on the relay or cloud voice: each calls a vendor service."
     )
     build_sandbox_context bwopenchamber
-    [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
-
-    local _path_json
-    if ! _path_json="$(_bwrap_json_quote "${SANDBOX_CONTEXT_PATH}")"; then
-        echo "Warning: bwopenchamber: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
-        return 0
-    fi
-    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={\"instructions\":[${_path_json}]}")
+    set_opencode_config_content bwopenchamber
 }
 
 # ═══════════════════════════════════════════════════════════════════

@@ -117,7 +117,7 @@
 set -euo pipefail
 
 # Source the shared sandbox library.
-SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 # shellcheck source=../lib/bwrap_sandbox_lib.sh
 source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 
@@ -544,10 +544,23 @@ build_opencode_cache_mount() {
 # if it is a pure on/off or numeric tuning toggle: never anything with
 # PASSWORD, TOKEN, SECRET, KEY, URL, PORT, SERVER, DB, HOME, CONFIG, PATH or
 # a *_CONTENT payload.
+#
+# Not listed on purpose, so a host value is dropped (documentation for all of
+# them: https://opencode.ai/v1/docs/cli/#environment-variables, checked on
+# 2026-11-25, except where noted):
+#   OPENCODE_DISABLE_MODELS_FETCH, OPENCODE_DISABLE_AUTOUPDATE
+#       vendor-traffic switches, forced instead (see OPENCODE_VENDOR_OFF_ENV)
+#   OPENCODE_ENABLE_EXA, OPENCODE_EXPERIMENTAL_EXA
+#       turn on the Exa web search tools (mcp.exa.ai, a third party)
+#   OPENCODE_ENABLE_PARALLEL, OPENCODE_EXPERIMENTAL_PARALLEL
+#       turn on the Parallel web search tools (a third party)
+#   OPENCODE_EXPERIMENTAL
+#       the experimental umbrella flag; in OpenCode 1.19.6 it also turns Exa on
+#   OPENCODE_ALWAYS_NOTIFY_UPDATE
+#       shows the update notice on every start.  Not in the documentation:
+#       read from the OpenCode 1.19.6 binary.
 _OPENCODE_ENV_ALLOWLIST=(
-    OPENCODE_ALWAYS_NOTIFY_UPDATE
     OPENCODE_DISABLE_AUTOCOMPACT
-    OPENCODE_DISABLE_AUTOUPDATE
     OPENCODE_DISABLE_CLAUDE_CODE
     OPENCODE_DISABLE_CLAUDE_CODE_PROMPT
     OPENCODE_DISABLE_CLAUDE_CODE_SKILLS
@@ -556,23 +569,18 @@ _OPENCODE_ENV_ALLOWLIST=(
     OPENCODE_DISABLE_EXTERNAL_SKILLS
     OPENCODE_DISABLE_FFF
     OPENCODE_DISABLE_LSP_DOWNLOAD
-    OPENCODE_DISABLE_MODELS_FETCH
     OPENCODE_DISABLE_MOUSE
     OPENCODE_DISABLE_PROJECT_CONFIG
     OPENCODE_DISABLE_PRUNE
     OPENCODE_DISABLE_TERMINAL_TITLE
-    OPENCODE_ENABLE_EXA
     OPENCODE_ENABLE_EXPERIMENTAL_MODELS
-    OPENCODE_ENABLE_PARALLEL
     OPENCODE_ENABLE_QUESTION_TOOL
-    OPENCODE_EXPERIMENTAL
     OPENCODE_EXPERIMENTAL_BACKGROUND_SUBAGENTS
     OPENCODE_EXPERIMENTAL_BASH_DEFAULT_TIMEOUT_MS
     OPENCODE_EXPERIMENTAL_CODE_MODE
     OPENCODE_EXPERIMENTAL_DISABLE_COPY_ON_SELECT
     OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER
     OPENCODE_EXPERIMENTAL_EVENT_SYSTEM
-    OPENCODE_EXPERIMENTAL_EXA
     OPENCODE_EXPERIMENTAL_FILEWATCHER
     OPENCODE_EXPERIMENTAL_ICON_DISCOVERY
     OPENCODE_EXPERIMENTAL_LSP_TOOL
@@ -580,7 +588,6 @@ _OPENCODE_ENV_ALLOWLIST=(
     OPENCODE_EXPERIMENTAL_NATIVE_LLM
     OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX
     OPENCODE_EXPERIMENTAL_OXFMT
-    OPENCODE_EXPERIMENTAL_PARALLEL
     OPENCODE_EXPERIMENTAL_PLAN_MODE
     OPENCODE_EXPERIMENTAL_REFERENCES
     OPENCODE_EXPERIMENTAL_SCOUT
@@ -592,6 +599,32 @@ _OPENCODE_ENV_ALLOWLIST=(
     OPENCODE_PURE
     OPENCODE_SHOW_TTFD
 )
+
+# Switches that stop OpenCode calling its vendor on its own, forced into the
+# sandbox after the host variables.  OpenCode 1 has no
+# OPENCODE_DISABLE_FREE_MODELS.  Documentation checked on 2026-11-25.
+OPENCODE_VENDOR_OFF_ENV=(
+    # Stops downloading the model catalogue from models.opencode.ai (at start
+    # and then hourly); the catalogue built into the binary is used.
+    # https://opencode.ai/v1/docs/cli/#environment-variables
+    OPENCODE_DISABLE_MODELS_FETCH=1
+    # Turns off the update check and notices.
+    # https://opencode.ai/v1/docs/cli/#environment-variables
+    OPENCODE_DISABLE_AUTOUPDATE=1
+)
+
+# Config keys with the same purpose, passed in OPENCODE_CONFIG_CONTENT (inline
+# JSON config, https://opencode.ai/v1/docs/cli/#environment-variables).  The
+# managed /etc/opencode config still ranks above it in OpenCode 1; both say the
+# same.
+#   "disabled_providers": ["opencode"]  refuses the hosted "opencode" provider
+#       (opencode.ai/inference/...); only a deny is added.
+#       https://opencode.ai/v1/docs/config/#disabled-providers
+#   "share": "disabled"  turns off sharing sessions to opncd.ai.
+#       https://opencode.ai/v1/docs/config/ (section "Sharing")
+#   "autoupdate": false  turns off update checks and notices.
+#       https://opencode.ai/v1/docs/config/#autoupdate
+OPENCODE_VENDOR_OFF_CONFIG='"disabled_providers":["opencode"],"share":"disabled","autoupdate":false'
 
 # With --github-tokens, also forward GH_TOKEN_* vars so the agent
 # can authenticate gh(1) via per-command:
@@ -626,6 +659,9 @@ build_opencode_env() {
         echo "Note: dropped OPENCODE_* env vars not on the allowlist (names only): ${_dropped[*]}" >&2
     fi
 
+    # Vendor traffic off (see docs/bw-wrappers.md, "Vendor traffic").
+    SANDBOX_ENV+=("${OPENCODE_VENDOR_OFF_ENV[@]}")
+
     # GitHub CLI token passthrough (opt-in via --github-tokens).  In
     # --dry-run, print_dry_run redacts the values (the names match *TOKEN*).
     if [[ "${FORWARD_GH_TOKENS}" -eq 1 ]]; then
@@ -640,21 +676,27 @@ build_opencode_env() {
 # ── Sandbox context ──────────────────────────────────────────────
 # Mount the context file (see build_sandbox_context) and make OpenCode load
 # it.  OPENCODE_CONFIG_CONTENT is an inline config layered over the user's:
-# its "instructions" list is added to theirs, not substituted for it.  Any
-# host OPENCODE_CONFIG_CONTENT is dropped by build_opencode_env, so this is
-# the only value the sandbox sees.  Must run after build_opencode_env.
+# its "instructions" list is added to theirs, not substituted for it, and it
+# always carries the vendor-off keys (OPENCODE_VENDOR_OFF_CONFIG), also with
+# --exec and without a context file.  Any host OPENCODE_CONFIG_CONTENT is
+# dropped by build_opencode_env, so this is the only value the sandbox sees.
+# Must run after build_opencode_env.
 build_opencode_context() {
     # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
-    SANDBOX_CONTEXT_NOTES=()
+    SANDBOX_CONTEXT_NOTES=(
+        "The launcher turns off OpenCode's own calls to its vendor (opencode.ai, models.opencode.ai: model catalogue, update check, hosted models). Do not sign in to OpenCode's hosted services (Console, Zen), run \`opencode upgrade\`, or change the \`OPENCODE_DISABLE_*\` variables or \`OPENCODE_CONFIG_CONTENT\` to turn them back on."
+    )
     build_sandbox_context bwopencode
-    [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
 
-    local _path_json
-    if ! _path_json="$(_bwrap_json_quote "${SANDBOX_CONTEXT_PATH}")"; then
-        echo "Warning: bwopencode: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
-        return 0
+    local _path_json _instructions=""
+    if [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]]; then
+        if _path_json="$(_bwrap_json_quote "${SANDBOX_CONTEXT_PATH}")"; then
+            _instructions=",\"instructions\":[${_path_json}]"
+        else
+            echo "Warning: bwopencode: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
+        fi
     fi
-    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={\"instructions\":[${_path_json}]}")
+    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={${OPENCODE_VENDOR_OFF_CONFIG}${_instructions}}")
 }
 
 main() {
@@ -726,4 +768,7 @@ main() {
     fi
 }
 
-main "$@"
+# Run only when executed, so tests can source this file.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi
