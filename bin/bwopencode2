@@ -165,6 +165,23 @@
 # list is added to the user's own instructions (verified with 2.1.4); no user
 # file is overwritten.  Not added to a --exec command.
 #
+# Telemetry: on when the launcher's environment sets
+# OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SDK_DISABLED is not true.  OpenCode 2
+# (checked: 2.3.2 against a local listener, the 2.4.1 source) reads only that
+# endpoint, appends /v1/logs and /v1/traces, sends OTLP/HTTP with JSON bodies
+# and no metrics, from the TUI and from its --standalone server alike; the
+# launcher passes the endpoint in (without a trailing slash) and keeps
+# telemetry off, with a warning, when the host asks for something OpenCode
+# cannot do (only per-signal endpoints, a different per-signal logs or traces
+# endpoint, one of the two signals off, grpc).  The session tags, timeout,
+# temporality and credential rules are those of bwcodex (see
+# build_otel_session_env and resolve_opencode_otel in the library).  OpenCode's
+# own resource attributes replace service.instance.id with its run id;
+# bwrap.session stays.  The logs carry OpenCode's own log lines, the first of
+# which holds the command line (so a prompt given to `opencode2 run`).  No port
+# is forwarded: a collector on the host's loopback needs --host-port (a warning
+# says which).  Also for --serve.
+#
 # There is no --init-auth: OpenCode 2 stores credentials in its database
 # (the `credential` table in opencode.db), which lives in the persistent
 # data directory, so sign-in (`opencode2 auth login`) persists on its own.
@@ -475,6 +492,17 @@ docs/bw-wrappers.md; OPENCODE_SERVER_PASSWORD etc. are dropped), and the
 git credentials file (only a few files of the XDG git directory are mounted).
 
 All other arguments are passed through to opencode2 unchanged.
+
+Telemetry:
+  When OTEL_EXPORTER_OTLP_ENDPOINT is set, OpenCode 2 sends its OpenTelemetry
+  logs and traces to <endpoint>/v1/logs and /v1/traces (OTLP/HTTP, JSON; it
+  has no metrics), tagged with this session's BWRAP_SESSION; also with
+  --serve.  OTEL_SDK_DISABLED=true and OTEL_RESOURCE_ATTRIBUTES are honoured.
+  Settings OpenCode cannot follow (only per-signal endpoints, grpc, one of
+  logs and traces switched off) leave it off, with a warning.  Headers and
+  client certificates are not passed into the sandbox.  No port is forwarded:
+  for a collector on this host's loopback add --host-port.  The logs include
+  the command line, so a prompt given to `opencode2 run` is in them.
 
 HELP_EOF
     net_print_help
@@ -1854,6 +1882,7 @@ build_opencode2_context() {
             "This session is a sandboxed \`opencode2 serve\` (the OpenCode web UI) on port ${SERVE_PORT}, started by \`bwopencode2 --serve\`; the user reaches it through the published port. Do not start or connect to any other OpenCode server."
         )
     fi
+    opencode_otel_context_note
     build_sandbox_context bwopencode2
     set_opencode_config_content bwopencode2
 }
@@ -1904,6 +1933,7 @@ main() {
         guard_tool_args
     fi
 
+    resolve_opencode_otel bwopencode2
     detect_kernel_capabilities
     resolve_common_paths
     resolve_opencode2_paths
@@ -1957,6 +1987,7 @@ main() {
     # Environment variables
     build_env_vars
     build_opencode2_env
+    build_opencode_otel_env bwopencode2
     build_opencode2_context
 
     # Mask dangerous binaries as the very last step: a mask is hidden by any

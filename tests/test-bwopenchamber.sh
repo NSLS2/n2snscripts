@@ -79,6 +79,13 @@ make_node_as "${T}/nodebin22" nodejs22 22.23.2
 printf '#!/bin/sh\necho hello\n' > "${T}/nodebin22/node-99"
 chmod +x "${T}/nodebin22/node-99"
 
+# Any OTEL_* variable of the machine running the tests is removed first.
+mapfile -t HOST_OTEL < <(compgen -e | grep -E '^OTEL_' || true)
+UNSET_OTEL=()
+for v in ${HOST_OTEL[@]+"${HOST_OTEL[@]}"}; do
+    UNSET_OTEL+=(-u "${v}")
+done
+
 # run [env VAR=VALUE ...] -- ARGS...: dry-run the launcher; sets OUT, ERR, RC.
 # Host variables of the kinds the launcher must not pass on are cleared first.
 run() {
@@ -88,7 +95,7 @@ run() {
         shift
     done
     shift
-    OUT="$(cd "${T}/work" && env -u OPENCODE_HOST -u OPENCODE_PORT -u OPENCODE_SKIP_START \
+    OUT="$(cd "${T}/work" && env ${UNSET_OTEL[@]+"${UNSET_OTEL[@]}"} -u OPENCODE_HOST -u OPENCODE_PORT -u OPENCODE_SKIP_START \
         -u OPENCODE_SERVER_PASSWORD -u OPENCODE_PASSWORD -u OPENCHAMBER_HOST \
         -u OPENCHAMBER_UI_PASSWORD -u OPENCHAMBER_RELAY_URL -u OPENCODE2_DB_GUARD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
@@ -362,6 +369,30 @@ check '--ssh-config prints every port of the pool' contains "${OUT}" 'LocalForwa
 run -- --help
 check '--help succeeds' rc_is 0
 check '--help says no argument is passed through' contains "${OUT}" 'No OpenChamber argument is passed through'
+
+# ── telemetry (the OpenCode 2 server's, as for bwopencode2) ──────────────
+
+EP=OTEL_EXPORTER_OTLP_ENDPOINT
+C=https://otel.example.org:4318
+run --
+check 'no OTEL variables without an endpoint' lacks "${OUT}" 'OTEL_'
+check '... and no telemetry note' lacks "${OUT}" 'OpenTelemetry'
+run "${EP}=${C}" --
+check 'an endpoint is passed in' contains "${OUT}" "--setenv ${EP} ${C} "
+check '... with the session tags' contains "${OUT}" 'bwrap.launcher=bwopenchamber'
+check '... the agent is told where telemetry goes' contains "${OUT}" "\`${C}/v1/traces\`"
+check '... the other notes are kept' contains "${OUT}" 'This session runs under OpenChamber'
+check 'telemetry does not change the policy' contains "${OUT}" 'OPENCHAMBER_ENTERPRISE_MODE=1'
+run "${EP}=${C}" OTEL_EXPORTER_OTLP_HEADERS=authorization=Bearer%20secret-value --
+check 'headers are not passed in' lacks "${OUT}" 'secret-value'
+check '... and the user is told' contains "${ERR}" 'Warning: bwopenchamber: OTEL_EXPORTER_OTLP_HEADERS is not passed into the sandbox'
+run OTEL_EXPORTER_OTLP_LOGS_ENDPOINT="${C}/v1/logs" --
+check 'a per-signal endpoint alone leaves telemetry off, with a warning' contains "${ERR}" 'Warning: bwopenchamber: OpenCode reads only OTEL_EXPORTER_OTLP_ENDPOINT'
+check '... and nothing is passed in' lacks "${OUT}" 'OTEL_'
+run "${EP}=http://127.0.0.1:4318" --
+check 'a loopback endpoint needs no --host-port on the shared network' lacks "${ERR}" 'add --host-port'
+run "${EP}=${C}" -- --exec env
+check '--exec gets the environment' contains "${OUT}" "--setenv ${EP} ${C} "
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

@@ -14,7 +14,8 @@
 #   - Environment variable framework (clean env + passthrough)
 #   - OpenTelemetry helpers for launchers that export their tool's telemetry
 #     (otel_requested, otel_loopback_check, otel_credential_warnings,
-#     build_otel_session_env)
+#     build_otel_session_env), and OpenCode's (resolve_opencode_otel,
+#     build_opencode_otel_env, opencode_otel_context_note)
 #   - Private network namespace via pasta, with opt-in port forwards
 #   - Launch logic (dry-run printing and pasta + fd relay + bwrap exec)
 #
@@ -1162,6 +1163,142 @@ build_otel_session_env() {
         OTEL_EXPORTER_OTLP{,_METRICS}_COMPRESSION; do
         pass_through_if_set "${_var}"
     done
+}
+
+# ── OpenCode telemetry (bwopencode, bwopencode2) ─────────────────
+# OpenCode 1 (checked in 1.19.6) and OpenCode 2 (2.3.2 and 2.4.1) export only
+# when OTEL_EXPORTER_OTLP_ENDPOINT is set, and read nothing else but
+# OTEL_EXPORTER_OTLP_HEADERS and OTEL_RESOURCE_ATTRIBUTES.  They send logs to
+# <endpoint>/v1/logs and traces to <endpoint>/v1/traces over OTLP/HTTP with
+# JSON bodies, and no metrics.  So the launcher passes the general endpoint in
+# only when the host's settings mean exactly that, and keeps telemetry off,
+# with a warning, when they ask for something OpenCode cannot do.
+
+OC_OTEL_ENABLED=0
+OC_OTEL_ENDPOINT=""
+OC_OTEL_DROP_HOST_ATTRS=0
+
+# _opencode_otel_attrs_ok VALUE
+#   Return 0 when OpenCode can parse the OTEL_RESOURCE_ATTRIBUTES value VALUE:
+#   comma-separated KEY=VALUE entries with a non-empty key, and every '%'
+#   starting a two-digit hex escape.  OpenCode drops ALL custom attributes, the
+#   session tags included, when one entry fails (a missing '=', an empty entry,
+#   a bad escape).  Escapes that decode to invalid UTF-8 are not caught.
+_opencode_otel_attrs_ok() {
+    local _v="$1" _e _rest
+    local -a _entries=()
+    [[ -n "${_v}" ]] || return 0
+    [[ "${_v}" != ,* && "${_v}" != *, && "${_v}" != *,,* ]] || return 1
+    IFS=, read -r -a _entries <<< "${_v}"
+    for _e in "${_entries[@]}"; do
+        [[ "${_e}" =~ ^[^=]+= ]] || return 1
+        _rest="${_e//\%[0-9A-Fa-f][0-9A-Fa-f]/}"
+        [[ "${_rest}" != *%* ]] || return 1
+    done
+}
+
+# resolve_opencode_otel LAUNCHER
+#   Turn OpenCode's telemetry on when the launcher's environment names an OTLP
+#   endpoint that OpenCode can use, and set OC_OTEL_ENDPOINT (without a
+#   trailing slash: OpenCode appends "/v1/<signal>" as it is).  Telemetry stays
+#   off, with a warning, when the host asks for something OpenCode cannot do:
+#   only per-signal endpoints, a per-signal logs or traces endpoint other than
+#   the one OpenCode would use, one of logs and traces switched off, or a
+#   protocol other than OTLP/HTTP.  Runs after the options are parsed (the
+#   loopback check needs --host-port and --share-net).
+resolve_opencode_otel() {
+    local _launcher="$1" _sig _up _sel _list _var _url _want _got
+    local _url_re='^https?://[^[:space:]"\\]+$'
+    local -a _off=()
+    OC_OTEL_ENABLED=0
+    OC_OTEL_ENDPOINT=""
+    OC_OTEL_DROP_HOST_ATTRS=0
+    otel_requested || return 0
+    if [[ -z "${OTEL_EXPORTER_OTLP_ENDPOINT:-}" ]]; then
+        echo "Warning: ${_launcher}: OpenCode reads only OTEL_EXPORTER_OTLP_ENDPOINT (it appends /v1/logs and /v1/traces); a per-signal endpoint alone leaves its telemetry off." >&2
+        return 0
+    fi
+    _url="${OTEL_EXPORTER_OTLP_ENDPOINT}"
+    while [[ "${_url}" == */ ]]; do
+        _url="${_url%/}"
+    done
+    if [[ ! "${_url}" =~ ${_url_re} ]]; then
+        echo "Warning: ${_launcher}: the OTLP endpoint '${OTEL_EXPORTER_OTLP_ENDPOINT}' is not an http(s) URL; OpenCode's telemetry stays off." >&2
+        return 0
+    fi
+
+    for _sig in logs traces; do
+        _up="${_sig^^}"
+        _sel="OTEL_${_up}_EXPORTER"
+        _list="${!_sel:-}"
+        _list="${_list// /}"
+        [[ -z "${_list}" || ",${_list}," == *,otlp,* ]] || _off+=("${_sig}")
+    done
+    # Both switched off: nothing to export, and nothing to say.
+    [[ ${#_off[@]} -lt 2 ]] || return 0
+    if [[ ${#_off[@]} -eq 1 ]]; then
+        echo "Warning: ${_launcher}: OTEL_${_off[0]^^}_EXPORTER leaves out ${_off[0]}, but OpenCode cannot export logs and traces separately; its telemetry stays off." >&2
+        return 0
+    fi
+
+    for _var in OTEL_EXPORTER_OTLP_PROTOCOL OTEL_EXPORTER_OTLP_LOGS_PROTOCOL OTEL_EXPORTER_OTLP_TRACES_PROTOCOL; do
+        case "${!_var:-}" in
+            "" | http/protobuf | http/json) ;;
+            grpc)
+                echo "Warning: ${_launcher}: ${_var}=grpc, but OpenCode sends only OTLP/HTTP (JSON); its telemetry stays off." >&2
+                return 0
+                ;;
+            *)
+                echo "Warning: ${_launcher}: unknown OTLP protocol '${!_var}' in ${_var} (grpc, http/protobuf or http/json); OpenCode's telemetry stays off." >&2
+                return 0
+                ;;
+        esac
+    done
+
+    for _sig in logs traces; do
+        _var="OTEL_EXPORTER_OTLP_${_sig^^}_ENDPOINT"
+        _got="${!_var:-}"
+        [[ -n "${_got}" ]] || continue
+        _want="${_url}/v1/${_sig}"
+        if [[ "${_got}" != "${_want}" ]]; then
+            echo "Warning: ${_launcher}: ${_var} is '${_got}', but OpenCode would send ${_sig} to '${_want}' (it reads only OTEL_EXPORTER_OTLP_ENDPOINT); its telemetry stays off." >&2
+            return 0
+        fi
+    done
+
+    OC_OTEL_ENABLED=1
+    OC_OTEL_ENDPOINT="${_url}"
+    otel_loopback_check "${_launcher}" "${_url}"
+    otel_credential_warnings "${_launcher}"
+    if ! _opencode_otel_attrs_ok "${OTEL_RESOURCE_ATTRIBUTES:-}"; then
+        echo "Warning: ${_launcher}: OpenCode cannot parse OTEL_RESOURCE_ATTRIBUTES (each entry must be KEY=VALUE, with %XX escapes only) and would drop every custom attribute; the host's are left out, the session tags are kept." >&2
+        OC_OTEL_DROP_HOST_ATTRS=1
+    fi
+}
+
+# build_opencode_otel_env LAUNCHER
+#   Pass the endpoint in and tag every record with the session (see
+#   build_otel_session_env).  Set for --exec too, so a command run there can
+#   use the same collector.  Must run after build_net_isolation (which chooses
+#   the session id).
+build_opencode_otel_env() {
+    [[ "${OC_OTEL_ENABLED}" -eq 1 ]] || return 0
+    if [[ "${OC_OTEL_DROP_HOST_ATTRS}" -eq 1 ]]; then
+        OTEL_RESOURCE_ATTRIBUTES="" build_otel_session_env "$1"
+    else
+        build_otel_session_env "$1"
+    fi
+    BWRAP_ARGS+=(--setenv OTEL_EXPORTER_OTLP_ENDPOINT "${OC_OTEL_ENDPOINT}")
+}
+
+# opencode_otel_context_note
+#   Add the sandbox context line about OpenCode's telemetry (when it is on) to
+#   SANDBOX_CONTEXT_NOTES.  Call before build_sandbox_context.
+opencode_otel_context_note() {
+    [[ "${OC_OTEL_ENABLED}" -eq 1 ]] || return 0
+    SANDBOX_CONTEXT_NOTES+=(
+        "OpenCode sends its OpenTelemetry logs and traces (set by the launcher from the host's \`OTEL_*\` settings) to \`${OC_OTEL_ENDPOINT}/v1/logs\` and \`${OC_OTEL_ENDPOINT}/v1/traces\`, tagged with this session (\`BWRAP_SESSION\`)."
+    )
 }
 
 # ── Path safety validation ───────────────────────────────────────

@@ -113,6 +113,22 @@
 # OpenCode loads it through OPENCODE_CONFIG_CONTENT, whose "instructions"
 # list is added to the user's own instructions (verified with 1.19.4); no user
 # file is overwritten.  Not added to a --exec command.
+#
+# Telemetry: on when the launcher's environment sets
+# OTEL_EXPORTER_OTLP_ENDPOINT and OTEL_SDK_DISABLED is not true.  OpenCode
+# (checked in the 1.19.6 source) reads only that endpoint, appends /v1/logs
+# and /v1/traces, sends OTLP/HTTP with JSON bodies and no metrics; the launcher
+# passes the endpoint in (without a trailing slash) and keeps telemetry off,
+# with a warning, when the host asks for something OpenCode cannot do (only
+# per-signal endpoints, a different per-signal logs or traces endpoint, one of
+# the two signals off, grpc).  The session tags, timeout, temporality and
+# credential rules are those of bwcodex (see build_otel_session_env and
+# resolve_opencode_otel in the library).  OpenCode's own resource attributes
+# replace service.instance.id with its run id; bwrap.session stays.  The
+# config option experimental.openTelemetry adds the AI SDK's spans, which hold
+# the full prompts and responses; the launcher does not set it, and warns when
+# a managed, user or project config does.  No port is forwarded: a collector
+# on the host's loopback needs --host-port (a warning says which).
 
 set -euo pipefail
 
@@ -299,6 +315,17 @@ Wrapper options (consumed before opencode sees the command line):
                   (your own instructions are kept).  Use --dry-run to see it.
 
 All other arguments are passed through to opencode unchanged.
+
+Telemetry:
+  When OTEL_EXPORTER_OTLP_ENDPOINT is set, OpenCode sends its OpenTelemetry
+  logs and traces to <endpoint>/v1/logs and /v1/traces (OTLP/HTTP, JSON; it
+  has no metrics), tagged with this session's BWRAP_SESSION.
+  OTEL_SDK_DISABLED=true and OTEL_RESOURCE_ATTRIBUTES are honoured.  Settings
+  OpenCode cannot follow (only per-signal endpoints, grpc, one of logs and
+  traces switched off) leave it off, with a warning.  Headers and client
+  certificates are not passed into the sandbox.  No port is forwarded: for a
+  collector on this host's loopback add --host-port.  experimental.openTelemetry
+  in a config adds spans with the full prompts and responses (a warning says so).
 
 HELP_EOF
     net_print_help
@@ -669,6 +696,32 @@ build_opencode_env() {
     fi
 }
 
+# ── AI SDK spans (experimental.openTelemetry) ────────────────────
+# With telemetry on, the config option experimental.openTelemetry makes
+# OpenCode 1 trace its model calls through the AI SDK, which records the full
+# prompts and responses in the spans (OpenCode does not set recordInputs or
+# recordOutputs).  The launcher never sets it; warn when a config that the
+# sandbox sees does: the managed and user configs, and opencode.json{,c} from
+# the working directory up to the repository root.  The persistent .opencode/
+# directory is not checked.  Must run after build_workdir_mount (_GIT_ROOT).
+warn_opencode_ai_sdk_spans() {
+    [[ "${OC_OTEL_ENABLED}" -eq 1 ]] || return 0
+    local _f _dir="${_PWD}"
+    local -a _files=(/etc/opencode/opencode.json /etc/opencode/opencode.jsonc
+        "${OC_CONFIG_DIR}/opencode.json" "${OC_CONFIG_DIR}/opencode.jsonc" "${OC_CONFIG_DIR}/config.json")
+    while :; do
+        _files+=("${_dir}/opencode.json" "${_dir}/opencode.jsonc")
+        [[ "${_dir}" == "${_GIT_ROOT:-${_PWD}}" || "${_dir}" == / || -z "${_dir}" ]] && break
+        _dir="${_dir%/*}"
+    done
+    for _f in "${_files[@]}"; do
+        [[ -r "${_f}" ]] || continue
+        if grep -qE '"openTelemetry"[[:space:]]*:[[:space:]]*true' "${_f}"; then
+            echo "Warning: bwopencode: ${_f} sets experimental.openTelemetry, so the traces sent to ${OC_OTEL_ENDPOINT} include the full prompts and responses." >&2
+        fi
+    done
+}
+
 # ═══════════════════════════════════════════════════════════════════
 # Main
 # ═══════════════════════════════════════════════════════════════════
@@ -686,6 +739,7 @@ build_opencode_context() {
     SANDBOX_CONTEXT_NOTES=(
         "The launcher turns off OpenCode's own calls to its vendor (opencode.ai, models.opencode.ai: model catalogue, update check, hosted models). Do not sign in to OpenCode's hosted services (Console, Zen), run \`opencode upgrade\`, or change the \`OPENCODE_DISABLE_*\` variables or \`OPENCODE_CONFIG_CONTENT\` to turn them back on."
     )
+    opencode_otel_context_note
     build_sandbox_context bwopencode
 
     local _path_json _instructions=""
@@ -710,6 +764,7 @@ main() {
 
     bwrap_resolve_tool opencode
 
+    resolve_opencode_otel bwopencode
     detect_kernel_capabilities
     detect_net_capabilities
     resolve_common_paths
@@ -754,6 +809,8 @@ main() {
     # Environment variables
     build_env_vars
     build_opencode_env
+    build_opencode_otel_env bwopencode
+    warn_opencode_ai_sdk_spans
     build_opencode_context
 
     # Mask dangerous binaries as the very last step: a mask is hidden by any

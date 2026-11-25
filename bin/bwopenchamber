@@ -42,6 +42,12 @@
 #     writes the UI password in plain text, is an empty tmpfs.
 #   - No OpenChamber command-line argument is passed through: the server is
 #     always `serve --foreground` on the published address.
+#   - Telemetry follows bwopencode2: OpenChamber has no OpenTelemetry of its own,
+#     but the OpenCode 2 server it starts exports logs and traces to
+#     OTEL_EXPORTER_OTLP_ENDPOINT, which that server inherits (OpenChamber sets
+#     OPENCODE_CLIENT=openchamber, so the records carry opencode.client=
+#     openchamber).  The rules, and what is checked, are those of bwopencode2
+#     (see its header and resolve_opencode_otel in the library); also for --exec.
 #
 # Usage:
 #   bwopenchamber [bwopenchamber-options]
@@ -265,6 +271,15 @@ anything it stores.  Use --github-tokens for read-only access.
 Database guard: as for bwopencode2, the OpenCode 2 database is on NFS; set
 OPENCODE2_DB_GUARD=off to skip the checks once.  Not applied to --exec or
 --dry-run.
+
+Telemetry: as for bwopencode2.  When OTEL_EXPORTER_OTLP_ENDPOINT is set, the
+OpenCode 2 server that OpenChamber starts sends its OpenTelemetry logs and
+traces to <endpoint>/v1/logs and /v1/traces (OTLP/HTTP, JSON; no metrics),
+tagged with this session's BWRAP_SESSION.  OpenChamber itself exports nothing.
+Settings OpenCode cannot follow (only per-signal endpoints, grpc, one of logs
+and traces switched off) leave it off, with a warning.  No port is forwarded:
+for a collector on this host's loopback add --host-port.  The logs include the
+command line of the OpenCode process.
 
 HELP_EOF
     net_print_help
@@ -642,6 +657,7 @@ build_opencode2_context() {
         "${OC_VENDOR_NOTE}"
         "OpenChamber's update check is pointed at an address that does not answer. Do not connect OpenChamber to Linear, GitHub or GitLab, share pages, start tunnels, browse themes or turn on the relay or cloud voice: each calls a vendor service."
     )
+    opencode_otel_context_note
     build_sandbox_context bwopenchamber
     set_opencode_config_content bwopenchamber
 }
@@ -665,6 +681,7 @@ main() {
         exit 0
     fi
     och_check_args
+    resolve_opencode_otel bwopenchamber
 
     och_resolve_node
 
@@ -727,6 +744,7 @@ main() {
     build_env_vars
     build_opencode2_env
     build_openchamber_env
+    build_opencode_otel_env bwopenchamber
     build_opencode2_context
 
     # Mask dangerous binaries as the very last step: a mask is hidden by any

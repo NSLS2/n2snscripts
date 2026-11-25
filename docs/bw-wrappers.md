@@ -1033,6 +1033,79 @@ before. With `--dry-run`, the **names** (never values) of dropped `OPENCODE_*`
 variables are printed to stderr. To permit another variable, add it to
 `_OPENCODE_ENV_ALLOWLIST` in `bin/bwopencode`.
 
+### OpenCode telemetry
+
+`bwopencode` and `bwopencode2` send OpenCode's OpenTelemetry logs and traces
+wherever the launcher's environment says, with the same switch as
+[`bwcodex`](#telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and
+`OTEL_SDK_DISABLED` is not `true`, and off otherwise. The code is shared
+(`resolve_opencode_otel` and `build_opencode_otel_env` in the library).
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=https://otel.example.org:4318 bwopencode2
+```
+
+OpenCode's exporter is much simpler than Codex's or Claude Code's. Checked in
+the OpenCode 1.19.6 source, the OpenCode 2.4.1 source, and OpenCode 2.3.2
+against a local listener (2026-11-24), it:
+
+- reads only `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` and
+  `OTEL_RESOURCE_ATTRIBUTES`; there is no config option and no enable flag;
+- sends logs to `<endpoint>/v1/logs` and traces to `<endpoint>/v1/traces`,
+  over OTLP/HTTP with JSON bodies (no protobuf, no gRPC);
+- sends no metrics;
+- sets `service.name=opencode`, `service.version`, `deployment.environment.name`
+  (the release channel), `opencode.client`, and `opencode.run` and
+  `service.instance.id`, both a per-process run id, after the attributes from
+  `OTEL_RESOURCE_ATTRIBUTES`; and drops every custom attribute when one entry
+  of that variable cannot be parsed.
+
+So the launcher passes the endpoint in only when the host's settings mean
+exactly what OpenCode will do, and otherwise keeps telemetry off with a
+warning:
+
+| Host variable | What the launcher does |
+| --- | --- |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Passed in without a trailing `/` (OpenCode appends `/v1/<signal>` as it is). Not an `http(s)://` URL: a warning, telemetry off |
+| `OTEL_EXPORTER_OTLP_{LOGS,TRACES}_ENDPOINT` | Alone: a warning, telemetry off (OpenCode does not read them). With the general endpoint: accepted when equal to `<endpoint>/v1/logs` or `/v1/traces`, else a warning, telemetry off |
+| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | Ignored (no metrics) |
+| `OTEL_EXPORTER_OTLP[_{LOGS,TRACES}]_PROTOCOL` | `http/protobuf` (the default) and `http/json` are accepted: an OTLP/HTTP receiver takes JSON on the same port. `grpc` or anything else: a warning, telemetry off |
+| `OTEL_{LOGS,TRACES}_EXPORTER` | Both without `otlp` (`none`, `console`): telemetry off. Only one: a warning, telemetry off (OpenCode cannot export one without the other) |
+| `OTEL_SDK_DISABLED=true` | Telemetry off |
+| `OTEL_RESOURCE_ATTRIBUTES` | Kept, with the session's tags added after it, when OpenCode can parse it (`KEY=VALUE` entries, `%XX` escapes only). Otherwise a warning, and only the session's tags are passed |
+| Timeout, temporality, compression | As for `bwcodex` (OpenCode ignores them; a command run in the sandbox may use them) |
+| Headers, client key and certificate, CA certificate | As for `bwcodex`: not passed in, with a warning |
+
+With telemetry on, the sandbox gets `OTEL_EXPORTER_OTLP_ENDPOINT`, the
+session tags (`bwrap.launcher=bwopencode` or `bwopencode2`), and one line in
+the sandbox context. The environment is set for `--exec` too, and with
+`bwopencode2 --serve`.
+
+- **No port is forwarded**, as for `bwcodex`: a collector on the host's
+  loopback needs `--host-port PORT`, and the launcher warns once per port.
+- **The session tag is `bwrap.session`.** OpenCode replaces the launcher's
+  `service.instance.id` with its own run id (one per process: in
+  `bwopencode2` the TUI and its `--standalone` server each have one), so
+  join with the network log on `bwrap.session`.
+- **What leaves OpenCode.** The logs are OpenCode's own log lines (what it
+  writes to its log file), at its log level. In OpenCode 2 the first one,
+  `cli starting`, holds the command line, so a prompt given to
+  `opencode2 run` is in it. The traces carry span names, model and provider,
+  token counts and cost (`gen_ai.*`, `opencode.usage.cost_usd`); the source
+  attaches no prompt or response text to them (a live trace is still to be
+  captured). OpenCode has no switches to redact or add content.
+- **OpenCode 1: `experimental.openTelemetry`.** This config option adds the AI
+  SDK's spans for every model call, which hold the full prompts, responses and
+  tool definitions (the AI SDK records them unless told not to, and OpenCode
+  does not tell it). The launcher never sets it, and warns when the managed
+  config, the user config or an `opencode.json(c)` between the working
+  directory and the repository root does (the persistent `.opencode/` is not
+  checked). OpenCode 2 ignores the option.
+- **Commands OpenCode runs** may inherit `OTEL_*`, so an instrumented program
+  run by the agent may export to the same collector.
+
+`tests/test-bwopencode-otel.sh` checks both launchers through `--dry-run`.
+
 ## `bwopencode2`
 
 Launches [OpenCode 2](https://opencode.ai) (`opencode2`, npm `@opencode/cli`)
@@ -1056,7 +1129,8 @@ status 2. The OpenCode 1 config in `~/.config/opencode` is not used.
 Accepts the common options above except `--init-auth`. Of the host's
 environment it forwards `AIFAPIM_HOST`, `AIFAPIM_API_KEY` and
 `AIFAPIM_TOKEN_FILE` (see "The AI gateway token" above), and only the
-`OPENCODE_*` variables on the allowlist below.
+`OPENCODE_*` variables on the allowlist below. Telemetry follows the same rules
+as `bwopencode` (see [OpenCode telemetry](#opencode-telemetry)).
 
 ### Host directories and sandbox locations
 
@@ -1663,6 +1737,21 @@ library is a follow-up.
   OpenChamber (the managed `/etc/opencode` config is mounted as for
   `bwopencode2`).
 
+### Telemetry
+
+OpenChamber (2.8.0 source) has no OpenTelemetry and no analytics of its own;
+its "telemetry" panel only shows token counts and speed in the UI. What exports
+is the OpenCode 2 server it starts: `bwopenchamber` treats
+`OTEL_EXPORTER_OTLP_ENDPOINT` exactly as `bwopencode2` does (see
+[OpenCode telemetry](#opencode-telemetry): logs and traces over OTLP/HTTP, no
+metrics, a warning and no telemetry for settings OpenCode cannot follow, the
+session tags, `--host-port` for a collector on the host's loopback). OpenChamber
+starts that server with its own environment, so the endpoint reaches it, and
+sets `OPENCODE_CLIENT=openchamber`, so the records carry
+`opencode.client=openchamber`. This was read in the source, not yet seen on a
+live session. The Node server itself sends nothing, and the policy above does not
+change.
+
 ### Data and mounts
 
 - Everything `bwopencode2` mounts (config read-only, OpenCode data and cache,
@@ -1946,7 +2035,7 @@ Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 agent tool calls. The outer `bwrap` here is complementary — it scopes
 the entire Codex process tree, not just agent-issued commands.
 
-### Telemetry
+### OpenCode server telemetry
 
 `bwcodex` sends Codex's OpenTelemetry logs, traces and metrics wherever the
 launcher's environment says, using the standard OpenTelemetry variables. There
