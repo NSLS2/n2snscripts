@@ -464,7 +464,7 @@ change them, and they are the data needed for a later egress allowlist.
 | Record | Content |
 | --- | --- |
 | start | `event=start session=ID launcher=... user=NAME uid=... pid=... backend=... flows=logged\|unavailable pasta=VERSION publish=ADDR:PORTS host_ports=... dir=...` |
-| dns | `session=ID user=NAME dns domain=github.com type=A proto=udp rcode=NOERROR answers=140.82.112.21`, plus `cname=...` when the answer went through aliases |
+| dns | `session=ID user=NAME dns domain=github.com type=A proto=udp rcode=NOERROR answers=140.82.112.21`, plus `cname=...` when the answer went through aliases, and `blocked=1` when the relay refused the name (see below) |
 | open | `session=ID user=NAME flow=7 open proto=tcp dir=out src=ADDR:PORT dst=140.82.112.21:443 domain=github.com t=21.359` |
 | close | `session=ID user=NAME flow=7 close proto=tcp dir=out dst=140.82.112.21:443 domain=github.com t=33.770 secs=12.411` |
 | fail | `session=ID user=NAME flow=9 fail ...`: a connection that never became active (refused, unreachable) |
@@ -591,6 +591,33 @@ records.
 - Both need Python 3.6 or later, standard library only (RHEL 8's
   `/usr/libexec/platform-python`, else `python3`). Without it pasta's lines go
   to the log unfiltered, and DNS goes straight to `169.254.1.1`.
+
+### Telemetry is switched off and its names are blocked
+
+The agents' tools send telemetry of their own, and the launchers stop it in two
+layers. The first is the environment: every `bw*` launcher sets `DO_NOT_TRACK=1`,
+`GH_TELEMETRY=false` (GitHub CLI) and `AZURE_CORE_COLLECT_TELEMETRY=false`
+inside the sandbox, which does not read `/etc/profile.d`. The host cannot turn
+them back on: `--setenv` beats anything passed through. `bwclaude` and
+`bwcopilot` add their own (below).
+
+The second layer is the DNS relay. It answers these names, and their
+subdomains, with `NXDOMAIN` without asking upstream, so a tool that ignores its
+opt-out still sends nothing. The list is `BLOCKED_NAMES` in
+`lib/bwrap_netlog.py`:
+
+| Name | What sends to it |
+| --- | --- |
+| `http-intake.logs.us5.datadoghq.com`, `browser-intake-us5-datadoghq.com` | Claude Code metrics and error reports |
+| `ab.chatgpt.com`, `o33249.ingest.us.sentry.io` | Codex metrics (Statsig) and `/feedback` uploads |
+| `mobile.events.data.microsoft.com` | the VS Code extension that Claude Code installs |
+| `dc.services.visualstudio.com` | the Azure CLI (Application Insights) |
+| `telemetry.enterprise.githubcopilot.com`, `telemetry.individual.githubcopilot.com` | Copilot CLI |
+
+A blocked lookup is still logged, with `rcode=NXDOMAIN answers=- blocked=1`, so
+the log shows which tools try. Limits: only lookups through the relay are
+blocked, so a tool that connects to a fixed address, or uses DNS over HTTPS,
+gets past it, and `--share-net` sessions have no relay.
 
 ### Reading the network log
 
@@ -1825,6 +1852,15 @@ Without the `aifapim` token, the wrapper uses Azure AI Foundry mode. It forces
 The legacy `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars are *not*
 honored in foundry mode and the wrapper no longer sets them.
 
+`bwclaude` also turns off Claude Code's own telemetry, whatever the host sets:
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`,
+`DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND`,
+`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, the plugin marketplace and IDE extension
+installs are all `1`, and `CLAUDE_CODE_ENABLE_TELEMETRY` is `0`. The managed
+settings of the `compliance` role say the same; this holds where that file is
+missing. `skipWebFetchPreflight`, which stops WebFetch sending host names to
+Anthropic, is a setting and not a variable, so only the managed file sets it.
+
 ### Claude Code's own sandbox
 
 The managed settings (`/etc/claude-code/managed-settings.json`, from the
@@ -1877,6 +1913,12 @@ bwcopilot [bwcopilot-options] [copilot arguments...]
 
 On shared accounts, auth tokens are ephemeral. On a personal machine,
 run `bwcopilot --init-auth` once to persist tokens.
+
+`bwcopilot` starts `copilot` with `--disable-client-telemetry`, right after the
+binary (also for `--exec copilot`, not for other `--exec` commands). Copilot
+CLI has no setting or variable for this: the option is not saved in its
+configuration, and `COPILOT_OFFLINE` needs your own model provider. It does not
+stop GitHub's server-side collection.
 
 ### Shared skills
 

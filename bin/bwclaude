@@ -515,6 +515,20 @@ build_managed_claude_paths() {
     fi
 }
 
+# ── Claude telemetry opt-outs ────────────────────────────────────
+# Claude Code sends metrics to Anthropic's logging service whenever it talks to
+# the Anthropic API, also through a gateway.  The managed settings of the
+# compliance role say the same; this holds where that file is missing.
+build_claude_telemetry_env() {
+    local _v
+    for _v in CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_TELEMETRY DISABLE_ERROR_REPORTING \
+        DISABLE_FEEDBACK_COMMAND CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY \
+        CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL; do
+        BWRAP_ARGS+=(--setenv "${_v}" 1)
+    done
+    BWRAP_ARGS+=(--setenv CLAUDE_CODE_ENABLE_TELEMETRY 0)
+}
+
 # ── Claude env vars ──────────────────────────────────────────────
 build_claude_env() {
     # NOTE: bwclaude is hard-wired for the NSLS-II AIFAPIM gateway.  It cannot
@@ -613,6 +627,7 @@ build_claude_env() {
 
     # Enforce after the loop so host env cannot override these.
     BWRAP_ARGS+=(--setenv CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS 1)
+    build_claude_telemetry_env
     if [[ -n "${_gw_token}" ]]; then
         # A CLAUDE_CODE_USE_FOUNDRY on the host was forwarded above; Foundry mode
         # would ignore ANTHROPIC_BASE_URL and the apiKeyHelper.

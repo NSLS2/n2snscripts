@@ -5063,6 +5063,18 @@ build_opentui_zellij_env() {
     fi
 }
 
+# ── Telemetry opt-outs ───────────────────────────────────────────
+# Opt-outs of the tools the agents run (GitHub CLI, Azure CLI, and anything
+# that honours DO_NOT_TRACK).  /etc/profile.d is not read in here, and --setenv
+# beats anything passed through, so the host cannot turn them back on.
+build_telemetry_env() {
+    BWRAP_ARGS+=(
+        --setenv DO_NOT_TRACK 1
+        --setenv GH_TELEMETRY false
+        --setenv AZURE_CORE_COLLECT_TELEMETRY false
+    )
+}
+
 # ── Environment variables ────────────────────────────────────────
 # The sandbox environment is exactly bwrap's environment, which
 # launch_sandbox builds from scratch with `env -i` (a few base variables plus
@@ -5080,6 +5092,7 @@ build_env_vars() {
         --setenv PWD "${_PWD}"
         --setenv TERM "${TERM:-xterm-256color}"
     )
+    build_telemetry_env
 
     # Terminal
     pass_through_if_set COLORTERM
