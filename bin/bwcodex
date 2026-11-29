@@ -581,6 +581,7 @@ build_codex_env() {
     # retry, and sends the result as Authorization: Bearer.
     local _gw_token _provider
     _gw_token="$(codex_gateway_token)"
+    add_codex_telemetry_flag
 
     # AIFAPIM gateway config
     pass_through_if_set AIFAPIM_HOST
@@ -633,6 +634,17 @@ build_codex_env() {
     # --dry-run, print_dry_run redacts the values (the names match *TOKEN*).
     if [[ "${FORWARD_GH_TOKENS}" -eq 1 ]]; then
         forward_env_by_prefix GH_TOKEN_
+    fi
+}
+
+# /etc/codex/config.toml only sets analytics.enabled as a default (the
+# requirements file has no such key), so a user's config.toml can turn it back
+# on.  A command-line override is the top layer.  It goes right after the
+# binary, so a "--" cannot come before it; --exec of another command is left
+# alone.
+add_codex_telemetry_flag() {
+    if [[ "${_TOOL_CMD[0]:-}" == codex || "${_TOOL_CMD[0]:-}" == */codex ]]; then
+        _TOOL_CMD=("${_TOOL_CMD[0]}" -c analytics.enabled=false "${_TOOL_CMD[@]:1}")
     fi
 }
 

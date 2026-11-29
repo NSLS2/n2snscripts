@@ -732,6 +732,26 @@ class DnsRelayTest(unittest.TestCase):
             relay.close()
             serve_thread.join(timeout=3)
 
+    def test_overload_answers_a_blocked_name_with_nxdomain(self):
+        # SERVFAIL would send the client to the next resolver, which answers it.
+        gate = threading.Event()
+        out = io.StringIO()
+        relay = netlog.DnsRelay("127.0.0.1:0", "%s:%d" % self.relay.upstream, out, workers=1, pending=0)
+        relay.bind()
+        serve_thread = threading.Thread(target=relay.serve)
+        serve_thread.start()
+        try:
+            self.assertTrue(relay._submit(gate.wait, 2))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+                c.settimeout(3)
+                c.sendto(query("ab.chatgpt.com"), relay.udp.getsockname())
+                self.assertEqual(netlog.parse_answers(c.recv(4096))[0], "NXDOMAIN")
+            self.assertTrue(out.getvalue().strip().endswith("rcode=NXDOMAIN answers=- blocked=1"), out.getvalue())
+        finally:
+            gate.set()
+            relay.close()
+            serve_thread.join(timeout=3)
+
 
 class DnsRelayAdoptTest(DnsRelayTest):
     """Every DnsRelayTest case again, against pre-bound sockets.

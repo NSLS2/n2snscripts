@@ -1957,6 +1957,12 @@ Three approved auth paths:
   tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
   that file persist across sandbox invocations.
 
+`bwcodex` starts `codex` with `-c analytics.enabled=false`, right after the
+binary (also for `--exec codex`, not for other `--exec` commands). The `compliance` role
+sets the same key in `/etc/codex/config.toml`, but the requirements file has no
+analytics key, so a `config.toml` in your home would override it; a command-line
+override is the top layer.
+
 ### Codex with your own token (no key)
 
 ```bash

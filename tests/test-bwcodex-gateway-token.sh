@@ -100,7 +100,7 @@ TEST_CMD=/usr/local/bin/codex OUT="$(run_env)"
 check 'token: --exec of codex gets the provider' contains "$(cmd_line "${OUT}")" 'model_provider'
 TEST_CMD="codex exec" OUT="$(run_env)"
 check 'token: --exec of codex with a subcommand gets it before the subcommand' \
-    contains "$(cmd_line "${OUT}")" '} exec'
+    contains "$(cmd_line "${OUT}")" 'analytics.enabled=false exec'
 TEST_CMD="  /usr/local/bin/codex" OUT="$(run_env)"
 check 'token: --exec of codex after leading blanks gets the provider' \
     contains "$(cmd_line "${OUT}")" 'model_provider'
@@ -111,7 +111,9 @@ TEST_CMD=$'bash\tcodex' OUT="$(run_env)"
 check 'token: --exec of bash with codex as an argument gets no provider' lacks "${OUT}" 'model_provider'
 TEST_CMD='codex -- foo' OUT="$(run_env)"
 check 'token: the provider goes before a -- of the --exec command' \
-    contains "$(cmd_line "${OUT}")" '}} -- foo'
+    contains "$(cmd_line "${OUT}")" 'analytics.enabled=false -- foo'
+check 'token: ... and the telemetry override comes after the provider' \
+    contains "$(cmd_line "${OUT}")" '}} -c analytics.enabled=false -- foo'
 TEST_CMD=""
 
 N2C_TOKEN_FILES=('/run/user/1000/a b/aifapim/token')

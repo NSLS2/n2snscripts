@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Tests for the telemetry opt-outs of the launchers: the variables every
-# sandbox gets, the ones bwclaude adds, and the option bwcopilot adds to
-# copilot.
+# sandbox gets, the ones bwclaude adds, the option bwcopilot adds to copilot and
+# the one bwcodex adds to codex.
 #
-# Sources bin/bwclaude and bin/bwcopilot for their functions (main is not run),
+# Sources bin/bwclaude, bin/bwcodex and bin/bwcopilot for their functions (main
+# is not run),
 # so it needs no sandbox, no bwrap and no agent installed.  Needs bash 4 or
 # newer.
 # Run on any host:  tests/test-agent-telemetry.sh
@@ -67,6 +68,26 @@ check 'a name that only ends in copilot is left alone' equals "${_TOOL_CMD[*]}" 
 _TOOL_CMD=()
 add_copilot_telemetry_flag
 check 'no command: nothing added' equals "${#_TOOL_CMD[@]}" 0
+
+# ── bwcodex: the override goes right after the binary ──────────────────
+
+# codex_cmd COMMAND...: what add_codex_telemetry_flag makes of a command.  Call
+# it inside $(...): it sources bwcodex, which must not replace bwcopilot's
+# functions.
+codex_cmd() {
+    # shellcheck source=../bin/bwcodex
+    source "${ROOT}/bin/bwcodex"
+    set +o errexit
+    _TOOL_CMD=("$@")
+    add_codex_telemetry_flag
+    echo "${_TOOL_CMD[*]}"
+}
+check 'codex gets -c analytics.enabled=false' equals "$(codex_cmd /usr/local/bin/codex)" '/usr/local/bin/codex -c analytics.enabled=false'
+check 'it goes before a "--" and the arguments' \
+    equals "$(codex_cmd codex exec 'a b' -- -c analytics.enabled=true)" 'codex -c analytics.enabled=false exec a b -- -c analytics.enabled=true'
+check '--exec of another command is left alone' equals "$(codex_cmd /usr/bin/bash -c 'codex --version')" '/usr/bin/bash -c codex --version'
+check 'a name that only ends in codex is left alone' equals "$(codex_cmd /usr/local/bin/not-codex)" '/usr/local/bin/not-codex'
+check 'build_codex_env adds it' grep -qF add_codex_telemetry_flag <(source "${ROOT}/bin/bwcodex" && declare -f build_codex_env)
 
 # ── bwclaude: Claude Code's own opt-outs, after the host's CLAUDE_* ────
 

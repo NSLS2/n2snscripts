@@ -862,12 +862,17 @@ class DnsRelay:
 
     def _overloaded(self, query, client):
         # A quick SERVFAIL gives clients a chance to use their next resolver.
-        # Only respond when we can safely copy a single complete question.
+        # A blocked name gets its NXDOMAIN instead: the next resolver would
+        # answer it.  Only respond when we can safely copy a single complete
+        # question.
         try:
-            reply = error_reply(query, 2)
+            reply = self._blocked_reply(query)
+            blocked = reply is not None
+            if reply is None:
+                reply = error_reply(query, 2)
             if reply is None:
                 return
-            self.log(query, reply, "udp")
+            self.log(query, reply, "udp", blocked=blocked)
             self.udp.sendto(reply, client)
         except (ValueError, struct.error, OSError, IndexError):
             pass
