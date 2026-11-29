@@ -5067,11 +5067,15 @@ build_opentui_zellij_env() {
 # Opt-outs of the tools the agents run (GitHub CLI, Azure CLI, and anything
 # that honours DO_NOT_TRACK).  /etc/profile.d is not read in here, and --setenv
 # beats anything passed through, so the host cannot turn them back on.
+# The last one is not an opt-out: Codex sends delta metrics unless it is set, and
+# the collector for the agents' own telemetry (compliance role) takes cumulative
+# ones only.
 build_telemetry_env() {
     BWRAP_ARGS+=(
         --setenv DO_NOT_TRACK 1
         --setenv GH_TELEMETRY false
         --setenv AZURE_CORE_COLLECT_TELEMETRY false
+        --setenv OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE cumulative
     )
 }
 

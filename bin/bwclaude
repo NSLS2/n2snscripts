@@ -519,6 +519,9 @@ build_managed_claude_paths() {
 # Claude Code sends metrics to Anthropic's logging service whenever it talks to
 # the Anthropic API, also through a gateway.  The managed settings of the
 # compliance role say the same; this holds where that file is missing.
+# CLAUDE_CODE_ENABLE_TELEMETRY is not set: the managed settings turn on Claude
+# Code's OpenTelemetry export to our own collector and win over any value here,
+# and where that file is missing the export is off when the variable is unset.
 build_claude_telemetry_env() {
     local _v
     for _v in CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC DISABLE_TELEMETRY DISABLE_ERROR_REPORTING \
@@ -526,7 +529,6 @@ build_claude_telemetry_env() {
         CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL; do
         BWRAP_ARGS+=(--setenv "${_v}" 1)
     done
-    BWRAP_ARGS+=(--setenv CLAUDE_CODE_ENABLE_TELEMETRY 0)
 }
 
 # ── Claude env vars ──────────────────────────────────────────────

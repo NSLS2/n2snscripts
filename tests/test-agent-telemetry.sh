@@ -43,6 +43,8 @@ ARGS="${BWRAP_ARGS[*]}"
 check 'DO_NOT_TRACK is set' contains "${ARGS}" '--setenv DO_NOT_TRACK 1'
 check 'GH_TELEMETRY is off' contains "${ARGS}" '--setenv GH_TELEMETRY false'
 check 'the Azure CLI telemetry is off' contains "${ARGS}" '--setenv AZURE_CORE_COLLECT_TELEMETRY false'
+check 'OpenTelemetry metrics are cumulative (Codex sends delta otherwise)' \
+    contains "${ARGS}" '--setenv OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE cumulative'
 
 check 'build_env_vars sets them' grep -qF 'build_telemetry_env' <(declare -f build_env_vars)
 
@@ -119,7 +121,8 @@ for mode in key token; do
         CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL; do
         check "${mode}: ${v} is 1" contains "${OUT}" "--setenv ${v} 1"
     done
-    check "${mode}: OpenTelemetry export cannot be switched on" contains "${OUT}" '--setenv CLAUDE_CODE_ENABLE_TELEMETRY 0'
+    check "${mode}: the launcher leaves the OpenTelemetry export to the managed settings" \
+        lacks "${OUT}" '--setenv CLAUDE_CODE_ENABLE_TELEMETRY'
     check "${mode}: a host value is forwarded, and the --setenv above wins" \
         contains "${OUT}" 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=0'
 done

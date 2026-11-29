@@ -598,7 +598,10 @@ The agents' tools send telemetry of their own, and the launchers stop it in two
 layers. The first is the environment: every `bw*` launcher sets `DO_NOT_TRACK=1`,
 `GH_TELEMETRY=false` (GitHub CLI) and `AZURE_CORE_COLLECT_TELEMETRY=false`
 inside the sandbox, which does not read `/etc/profile.d`. The host cannot turn
-them back on: `--setenv` beats anything passed through. `bwclaude` and
+them back on: `--setenv` beats anything passed through. They also set
+`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`, which is not an
+opt-out: Codex sends delta metrics without it, and the collector for the agents'
+own telemetry (`compliance` role) takes cumulative ones only. `bwclaude` and
 `bwcopilot` add their own (below).
 
 The second layer is the DNS relay. It answers these names, and their
@@ -1856,9 +1859,11 @@ honored in foundry mode and the wrapper no longer sets them.
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`,
 `DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND`,
 `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, the plugin marketplace and IDE extension
-installs are all `1`, and `CLAUDE_CODE_ENABLE_TELEMETRY` is `0`. The managed
-settings of the `compliance` role say the same; this holds where that file is
-missing. `skipWebFetchPreflight`, which stops WebFetch sending host names to
+installs are all `1`. The managed settings of the `compliance` role say the
+same; this holds where that file is missing. `CLAUDE_CODE_ENABLE_TELEMETRY` is
+left alone: the managed settings turn on Claude Code's OpenTelemetry export to
+our own collector and win over a launcher's value, and where that file is
+missing the export stays off. `skipWebFetchPreflight`, which stops WebFetch sending host names to
 Anthropic, is a setting and not a variable, so only the managed file sets it.
 
 ### Claude Code's own sandbox
