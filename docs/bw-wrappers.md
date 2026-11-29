@@ -1827,21 +1827,18 @@ honored in foundry mode and the wrapper no longer sets them.
 
 ### Claude Code's own sandbox
 
-Where the managed settings (`/etc/claude-code/managed-settings.json`, from the
-`compliance` role) turn on Claude Code's own sandbox with
-`sandbox.failIfUnavailable`, `claude` refuses to start unless `bubblewrap` and
-`socat` are installed. `socat` is masked inside `bwclaude`, and `bwrap` already
-confines the session, so `bwclaude` also binds a drop-in,
-`/etc/claude-code/managed-settings.d/99-bwclaude.json`, that sets
-`sandbox.enabled` and `sandbox.failIfUnavailable` to `false`. Claude Code merges
-the drop-in after the managed file, so every other managed key stays in force.
-The drop-in is added only when the managed file exists, and only inside the
-sandbox: `claude` run outside `bwclaude` keeps the strict policy.
+The managed settings (`/etc/claude-code/managed-settings.json`, from the
+`compliance` role) are bound into the sandbox read-only and applied as they are.
+They turn on Claude Code's own sandbox with `sandbox.failIfUnavailable`, so
+`claude` refuses to start unless `bubblewrap` and `socat` are installed on the
+host (`socat` is not masked inside `bwclaude`). Install it with
+`dnf install socat`; without it `claude` stops with "Refusing to start without
+a working sandbox".
 
-The managed `sandbox.filesystem.denyRead` list (`~/.aws`, `~/.ssh`,
-`~/.config/gh`, `~/.azure`, `~/.docker/config.json`) is not enforced by Claude
-Code inside `bwclaude` any more, and does not need to be: the sandbox never
-mounts the home directory, and every `bw*` wrapper refuses `--ro-path` and
+Claude Code's sandbox then runs inside the `bwclaude` sandbox, and the managed
+`sandbox.filesystem.denyRead` list (`~/.aws`, `~/.ssh`, `~/.config/gh`,
+`~/.azure`, `~/.docker/config.json`) is enforced by Claude Code as well as by
+`bwclaude`, which never mounts the home directory and refuses `--ro-path` and
 `--rw-path` for all of those directories (`tests/test-blocked-paths.sh`).
 
 Additional options:

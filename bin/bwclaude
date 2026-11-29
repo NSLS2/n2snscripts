@@ -505,19 +505,6 @@ build_managed_claude_paths() {
         build_managed_ro_bind \
             "${CLAUDE_MANAGED_DIR}/managed-settings.json" \
             "${CLAUDE_MANAGED_DIR}/managed-settings.json"
-
-        # The managed settings turn on Claude Code's own sandbox and refuse to
-        # start without it (sandbox.failIfUnavailable), which needs bubblewrap
-        # and socat.  socat is masked in this sandbox, and bwrap already
-        # confines the session, so a drop-in turns the inner sandbox off.
-        # Claude Code merges managed-settings.d/*.json after the managed file,
-        # so every other managed key stays in force.
-        bwrap_fd_from_data "managed-settings drop-in that turns Claude Code's own sandbox off" \
-            '{"sandbox":{"enabled":false,"failIfUnavailable":false}}'
-        BWRAP_ARGS+=(
-            --dir "${CLAUDE_MANAGED_DIR}/managed-settings.d"
-            --ro-bind-data "${_BWRAP_FD}" "${CLAUDE_MANAGED_DIR}/managed-settings.d/99-bwclaude.json"
-        )
     fi
 
     if [[ -d "${CLAUDE_MANAGED_DIR}/.claude/skills" && -r "${CLAUDE_MANAGED_DIR}/.claude/skills" ]]; then
