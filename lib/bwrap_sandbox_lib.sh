@@ -2093,6 +2093,9 @@ build_base_sandbox() {
 #   SSH           – lateral movement via remote shell / file transfer
 #   Network       – arbitrary TCP/UDP connections, reverse shells
 #   Kerberos      – ticket-based authentication to network services
+#   Control system – EPICS Channel Access / PV Access command-line clients
+#                   (they read and write PVs; Python EPICS libraries are not
+#                   masked)
 #   Keyring       – kernel keyring manipulation
 #   Priv-escalation – sudo/su/pkexec
 #   Namespace     – sandbox escape via nsenter/unshare/chroot
@@ -2106,6 +2109,10 @@ _MASKED_BINS=(
     telnet nc ncat netcat rsync rsh rlogin rexec
     # Kerberos
     kinit klist kdestroy kswitch
+    # Control system
+    caget caput camonitor cainfo casw caRepeater
+    pvget pvput pvmonitor pvinfo pvcall pvlist eget
+    caproto-get caproto-put caproto-monitor caproto-repeater
     # Keyring
     keyctl
     # Privilege escalation
@@ -2121,7 +2128,7 @@ build_binary_masks() {
     declare -A _prefix_seen=()
     local -a _canon_prefixes=()
     local _p _pc
-    for _p in /usr/bin /usr/sbin /usr/lib/openssh /usr/libexec/openssh /bin /sbin; do
+    for _p in /usr/local/bin /usr/local/sbin /usr/bin /usr/sbin /usr/lib/openssh /usr/libexec/openssh /bin /sbin; do
         [[ -d "${_p}" ]] || continue
         _pc="$(readlink -f "${_p}" 2> /dev/null || printf '%s' "${_p}")"
         [[ -n "${_prefix_seen["${_pc}"]:-}" ]] && continue
