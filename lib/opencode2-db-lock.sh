@@ -107,10 +107,15 @@ oc2db_version() {
 # directory named after it (~/.local/share/opencode2/opencode-db-guard for the
 # default data directory, opencode-web-db-guard for the headless web server's),
 # outside the mount. Each database has its own guard, so one never refuses or
-# backs up for the other. Keep in step with guard_dir in bin/opencode2-db.
+# backs up for the other. The data directory is taken by its canonical path
+# (symlinks resolved), so two names for one directory share one guard; a data
+# directory that is itself a symlink has its guard next to the target. Keep
+# in step with guard_dir in bin/opencode2-db.
 oc2db_guard_dir() {
-    local _data="${1%/}"
-    printf '%s/%s-db-guard' "$(dirname -- "${_data}")" "$(basename -- "${_data}")"
+    local _data="${1%/}" _canon
+    _canon="$(readlink -f -- "${_data}" 2> /dev/null)" || _canon="${_data}"
+    [[ -n "${_canon}" ]] || _canon="${_data}"
+    printf '%s/%s-db-guard' "$(dirname -- "${_canon}")" "$(basename -- "${_canon}")"
 }
 
 # "<dev>:<inode>" of a file or of what a /proc/PID/exe link points at.

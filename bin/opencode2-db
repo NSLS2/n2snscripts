@@ -89,9 +89,11 @@ def log_syslog(message: str) -> None:
 
 
 def guard_dir(data_dir: Path) -> Path:
-    # One guard per database, named after the data directory (keep in step with
-    # oc2db_guard_dir in lib/opencode2-db-lock.sh).
-    return data_dir.parent / (data_dir.name + "-db-guard")
+    # One guard per database, named after the data directory, by its canonical
+    # path so that two names for one directory share one guard (keep in step
+    # with oc2db_guard_dir in lib/opencode2-db-lock.sh).
+    canon = data_dir.resolve()
+    return canon.parent / (canon.name + "-db-guard")
 
 
 def default_data_dir() -> Path:

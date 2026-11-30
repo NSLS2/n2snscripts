@@ -421,7 +421,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-data = Path(sys.argv[1])
+data = Path(sys.argv[1]).resolve()
 gdir = data.parent / (data.name + "-db-guard")
 gdir.mkdir()
 loader = importlib.machinery.SourceFileLoader("oc2db", sys.argv[2])
@@ -594,6 +594,29 @@ EOF
 else
     check "a write-ahead log that cannot be used is reported as dropped" false
 fi
+
+# ── guard identity: one guard per database, by canonical path ───────────
+
+D="$(new_data ident)"
+mkdir -p "${T}/ident/opencode-web"
+ln -s "${T}/ident/opencode" "${T}/ident/alias"
+# The guard is placed by the canonical path (the temporary directory itself
+# may sit behind a symlink, as /var does on some systems).
+C="$(readlink -f -- "${T}")"
+check "the guard is named after the data directory" [ "$(oc2db_guard_dir "${D}")" = "${C}/ident/opencode-db-guard" ]
+check "a trailing slash makes no difference" [ "$(oc2db_guard_dir "${D}/")" = "${C}/ident/opencode-db-guard" ]
+check "another data directory has its own guard" [ "$(oc2db_guard_dir "${T}/ident/opencode-web")" = "${C}/ident/opencode-web-db-guard" ]
+check "a symlink to the data directory shares its guard" [ "$(oc2db_guard_dir "${T}/ident/alias")" = "${C}/ident/opencode-db-guard" ]
+check "opencode2-db agrees with the shell library" python3 - "${T}/ident/alias" "${TOOL}" << 'EOF'
+import importlib.machinery, importlib.util, sys
+from pathlib import Path
+loader = importlib.machinery.SourceFileLoader("oc2db", sys.argv[2])
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("oc2db", loader))
+loader.exec_module(mod)
+alias = Path(sys.argv[1])
+assert mod.guard_dir(alias) == alias.resolve().parent / "opencode-db-guard", mod.guard_dir(alias)
+assert mod.guard_dir(alias.parent / "opencode-web").name == "opencode-web-db-guard"
+EOF
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
