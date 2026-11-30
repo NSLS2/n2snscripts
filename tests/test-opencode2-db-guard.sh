@@ -422,7 +422,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 data = Path(sys.argv[1])
-gdir = data.parent / "opencode-db-guard"
+gdir = data.parent / (data.name + "-db-guard")
 gdir.mkdir()
 loader = importlib.machinery.SourceFileLoader("oc2db", sys.argv[2])
 mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("oc2db", loader))

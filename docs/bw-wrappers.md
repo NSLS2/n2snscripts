@@ -1099,8 +1099,8 @@ host. Before the sandbox starts, `bwopencode2` calls `oc2db_guard`
 
 `OPENCODE2_DB_GUARD=off bwopencode2 ...` skips the checks once; `--exec`,
 `--dry-run`, `--help` and `--version` never run them. The lock, backup and flag
-files are in `~/.local/share/opencode2/opencode-db-guard`, which is not mounted
-in the sandbox. The rules, the recovery steps (`opencode2-db restore` and
+files are in `~/.local/share/opencode2/opencode-db-guard` (one guard per data
+directory, named `<data dir>-db-guard`), which is not mounted in the sandbox. The rules, the recovery steps (`opencode2-db restore` and
 `rebuild`) and the limits are in [opencode2-db.md](opencode2-db.md).
 
 #### Where the lock lives with a private network
@@ -1461,27 +1461,48 @@ in NSLS2/n2snassistant, which puts the web UI behind the Hub through
 jupyter-server-proxy.
 
 ```text
-BWOPENCODE2_SERVE_PASSWORD=... BWOPENCODE2_SERVE_PORTS=P-P bwopencode2 --serve-headless --serve-port P
+BWOPENCODE2_SERVE_PORTS=P-P bwopencode2 --serve-headless --serve-port P
 ```
 
+with the password in `BWOPENCODE2_SERVE_PASSWORD` in the environment (set by the
+calling program, never on a command line).
+
 - **The same server, no wrapper.** The sandbox runs `opencode2 serve` directly
-  on the published address and port, with the same mounts, network and
-  database guard as `--serve`. No pairing link is made, nothing is read from
-  the terminal, nothing is printed but one start line (no password in it).
-  The caller signs in with Basic auth (user `opencode`) on every request.
+  on the published address and port, with the same mounts and network as
+  `--serve`. No pairing link is made, nothing is read from the terminal, and
+  no secret is printed: the launcher's usual start and network lines still
+  appear. The caller signs in with Basic auth (user `opencode`) on every
+  request.
 - **The password must be given.** `BWOPENCODE2_SERVE_PASSWORD` is required
-  (same rules as for `--serve`): a random one would be known to nobody.
-- **Its own database.** The data directory is
+  (same rules as for `--serve`): a random one would be known to nobody. It is
+  checked before a port is claimed.
+- **Its own database and guard.** The data directory is
   `~/.local/share/opencode2/opencode-web` instead of
-  `~/.local/share/opencode2/opencode`, under the same
-  [database guard](#database-guard). OpenCode 2 runs SQLite in WAL mode, which
-  does not work across hosts over NFS, and the guard would otherwise refuse the
+  `~/.local/share/opencode2/opencode`, with its own
+  [database guard](#database-guard) directory
+  (`~/.local/share/opencode2/opencode-web-db-guard`: locks, backups and damage
+  flag of this database only). OpenCode 2 runs SQLite in WAL mode, which does
+  not work across hosts over NFS; a shared guard would otherwise refuse the
   web server while a terminal session runs on another host (or the reverse).
   Configuration, skills, agents and commands are shared; sessions, saved
-  sign-ins and project dotfiles are not.
-- **Port.** The caller usually pins one port (`BWOPENCODE2_SERVE_PORTS=P-P`
-  and `--serve-port P`), chosen free on the caller's side; the launcher checks
-  and claims it as for `--serve`. The ssh range and alias are not involved.
+  sign-ins (`/connect` has to be done once in the web UI too) and project
+  dotfiles are not. `opencode2-db --data-dir ~/.local/share/opencode2/opencode-web`
+  looks after this database.
+- **Port and address.** The caller usually pins one port
+  (`BWOPENCODE2_SERVE_PORTS=P-P` and `--serve-port P`), chosen free on its
+  side; the launcher checks and claims it as for `--serve`. Without
+  `--serve-port` the first free port of the range is used. The server is
+  reached on the caller's own publish address `127.H1.H2.1` (the same
+  function of the uid as for `--serve`, see
+  [Opening ports](#opening-ports)); the caller computes it the same way. The
+  ssh range and alias are not involved.
+- **Multi-user hosts.** Any local user can connect to the published port, and
+  the password is the only barrier: use a fresh, long random password for
+  each launch (the minimum is 12 characters; 32 hex digits is a sensible
+  size). A caller must stop sending the password once its server has gone,
+  since another process may bind the port next. The password is in the
+  environment of the launcher and of `env` for a moment, so "never in a
+  command line" holds for the launcher's own commands only.
 - **Limits.** Not with `--serve-open` (nothing is opened for another program);
   otherwise as `--serve`.
 

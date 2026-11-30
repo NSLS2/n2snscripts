@@ -97,7 +97,7 @@
 # server through jupyter-server-proxy, see NSLS2/n2snassistant): the caller
 # gives the password (BWOPENCODE2_SERVE_PASSWORD, required) and usually pins
 # the port (BWOPENCODE2_SERVE_PORTS=P-P --serve-port P), `opencode2 serve` runs
-# directly (no sign-in links, no password printed, nothing read from stdin),
+# directly (no sign-in links, no secret printed, nothing read from stdin),
 # and the data directory is ~/.local/share/opencode2/opencode-web, under the
 # same database guard, so the web server never shares a SQLite database with
 # a terminal session on another host.
@@ -124,8 +124,8 @@
 #                   browser on this host (see above).  --serve alone opens nothing.
 #   --serve-headless
 #                   Like --serve, for a program that connects to the published port
-#                   itself: fixed password from the environment, no output but one
-#                   start line, own data directory (see above).
+#                   itself: fixed password from the environment, no sign-in output,
+#                   own data directory and guard (see above).
 #   --serve-ssh-config
 #                   Print the ssh_config block that forwards the whole port range, then
 #                   exit.
@@ -430,11 +430,14 @@ Wrapper options (consumed before opencode2 sees the command line):
                   jupyter-server-proxy): the same sandboxed `opencode2 serve` as
                   --serve, but the password must come from BWOPENCODE2_SERVE_PASSWORD
                   (nothing is printed, no sign-in link is made, nothing is read from
-                  the terminal), and the data directory is
-                  ~/.local/share/opencode2/opencode-web (its own database, under the
-                  same guard), so a terminal session elsewhere and the web server
+                  the terminal; no secret is printed), and the data directory is
+                  ~/.local/share/opencode2/opencode-web (its own database and its
+                  own guard), so a terminal session elsewhere and the web server
                   never share one.  Pin the port with BWOPENCODE2_SERVE_PORTS=P-P and
-                  --serve-port P.  Not with --serve-open.
+                  --serve-port P; without it the first free port of the range is
+                  used.  Not with --serve-open.  Any local user can connect to the
+                  published port: use a fresh, long random password for each
+                  launch and stop sending it once the server has gone.
   --serve-ssh-config
                   Print the ssh_config block (one alias, one LocalForward per port
                   of the range, to your address 127.H1.H2.1) for the machine your
@@ -961,8 +964,9 @@ SERVE_WRAPPER_EOF
 # Choose port and password, and give the sandbox its command.
 serve_prepare() {
     SERVE_ADDR="$(net_publish_prefix).1"
-    serve_choose_port
+    # The password first: a refused one must not leave a port claim behind.
     serve_make_password
+    serve_choose_port
     if [[ "${NET_SHARE}" -eq 1 ]]; then
         SERVE_BIND="${SERVE_ADDR}"
     else
@@ -1842,8 +1846,10 @@ build_opencode2_context() {
         "Plan mode writes plan files to \`~/.opencode/plan/\`, which is not mounted: they are lost at exit unless the plan-mirror plugin keeps them."
     )
     if [[ "${SERVE}" -eq 1 ]]; then
+        local _serve_opt=--serve
+        [[ "${SERVE_HEADLESS}" -eq 0 ]] || _serve_opt=--serve-headless
         SANDBOX_CONTEXT_NOTES+=(
-            "This session is a sandboxed \`opencode2 serve\` (the OpenCode web UI) on port ${SERVE_PORT}, started by \`bwopencode2 --serve$([[ "${SERVE_HEADLESS}" -eq 1 ]] && echo -headless)\`; the user reaches it through the published port. Do not start or connect to any other OpenCode server."
+            "This session is a sandboxed \`opencode2 serve\` (the OpenCode web UI) on port ${SERVE_PORT}, started by \`bwopencode2 ${_serve_opt}\`; the user reaches it through the published port. Do not start or connect to any other OpenCode server."
         )
     fi
     build_sandbox_context bwopencode2
