@@ -91,9 +91,19 @@ def log_syslog(message: str) -> None:
 def guard_dir(data_dir: Path) -> Path:
     # One guard per database, named after the data directory, by its canonical
     # path so that two names for one directory share one guard (keep in step
-    # with oc2db_guard_dir in lib/opencode2-db-lock.sh).
+    # with oc2db_guard_dir in lib/opencode2-db-lock.sh). A guard made by an
+    # earlier version next to the path as given is moved to the canonical place
+    # once, so its locks, damage flag and backups stay in force (a rename keeps
+    # held flocks valid).
     canon = data_dir.resolve()
-    return canon.parent / (canon.name + "-db-guard")
+    new = canon.parent / (canon.name + "-db-guard")
+    legacy = data_dir.parent / "opencode-db-guard"
+    if not new.exists() and legacy != new and legacy.is_dir() and not legacy.is_symlink():
+        try:
+            legacy.rename(new)
+        except OSError:
+            pass
+    return new
 
 
 def default_data_dir() -> Path:

@@ -607,6 +607,21 @@ check "the guard is named after the data directory" [ "$(oc2db_guard_dir "${D}")
 check "a trailing slash makes no difference" [ "$(oc2db_guard_dir "${D}/")" = "${C}/ident/opencode-db-guard" ]
 check "another data directory has its own guard" [ "$(oc2db_guard_dir "${T}/ident/opencode-web")" = "${C}/ident/opencode-web-db-guard" ]
 check "a symlink to the data directory shares its guard" [ "$(oc2db_guard_dir "${T}/ident/alias")" = "${C}/ident/opencode-db-guard" ]
+# A guard from before the canonical naming, next to the data directory as
+# given, moves to the canonical place with its contents on first use.
+mkdir -p "${T}/legacy/share"
+mkdir -p "${T}/legacy/target/opencode"
+: > "${T}/legacy/target/opencode/opencode.db"
+ln -s "${T}/legacy/target/opencode" "${T}/legacy/share/opencode"
+mkdir -p "${T}/legacy/share/opencode-db-guard/locks"
+: > "${T}/legacy/share/opencode-db-guard/CHECK-FAILED"
+oc2db_migrate_guard "${T}/legacy/share/opencode"
+check "a legacy guard beside a symlinked data directory moves to the canonical place" [ -e "${C}/legacy/target/opencode-db-guard/CHECK-FAILED" ]
+check "... and the legacy place is empty" [ ! -e "${T}/legacy/share/opencode-db-guard" ]
+mkdir -p "${T}/legacy/share/opencode-db-guard"
+oc2db_migrate_guard "${T}/legacy/share/opencode"
+check "nothing moves when both exist" [ -d "${T}/legacy/share/opencode-db-guard" ]
+
 check "opencode2-db agrees with the shell library" python3 - "${T}/ident/alias" "${TOOL}" << 'EOF'
 import importlib.machinery, importlib.util, sys
 from pathlib import Path

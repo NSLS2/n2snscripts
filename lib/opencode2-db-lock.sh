@@ -118,6 +118,24 @@ oc2db_guard_dir() {
     printf '%s/%s-db-guard' "$(dirname -- "${_canon}")" "$(basename -- "${_canon}")"
 }
 
+# oc2db_migrate_guard DATA
+#   A guard made by an earlier version lives next to the path as given
+#   (~/.local/share/opencode2/opencode-db-guard, whatever the data directory
+#   is called or points to). When the canonical guard does not exist yet and
+#   such a guard does, it is moved there, so its session locks, damage flag
+#   and backups stay in force. A rename keeps held flocks valid (the lock
+#   files keep their inodes). Nothing is moved when both exist. Keep in step
+#   with migrate_guard in bin/opencode2-db.
+oc2db_migrate_guard() {
+    local _data="${1%/}" _legacy _new
+    _new="$(oc2db_guard_dir "${_data}")"
+    [[ -e "${_new}" ]] && return 0
+    _legacy="$(dirname -- "${_data}")/opencode-db-guard"
+    [[ "${_legacy}" == "${_new}" ]] && return 0
+    [[ -d "${_legacy}" && ! -L "${_legacy}" ]] || return 0
+    mv -n -- "${_legacy}" "${_new}" 2> /dev/null || true
+}
+
 # "<dev>:<inode>" of a file or of what a /proc/PID/exe link points at.
 oc2db_file_id() {
     stat -L -c '%d:%i' -- "$1" 2> /dev/null
@@ -295,6 +313,7 @@ oc2db_guard() {
         return 0
     fi
 
+    oc2db_migrate_guard "${_data}"
     _gdir="$(oc2db_guard_dir "${_data}")"
     _locks="${_gdir}/locks"
     if ! (umask 077 && mkdir -p "${_gdir}" "${_locks}") 2> /dev/null; then
