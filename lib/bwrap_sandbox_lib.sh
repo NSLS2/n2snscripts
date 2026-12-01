@@ -2110,8 +2110,9 @@ _MASKED_BINS=(
     # Kerberos
     kinit klist kdestroy kswitch
     # Control system
-    caget caput camonitor cainfo casw caRepeater
-    pvget pvput pvmonitor pvinfo pvcall pvlist eget
+    caget caput camonitor cainfo casw caRepeater catime acctst caConnTest caEventRate
+    pvget pvput pvmonitor pvinfo pvcall pvlist
+    pvxget pvxput pvxmonitor pvxinfo pvxcall pvxlist
     caproto-get caproto-put caproto-monitor caproto-repeater
     # Keyring
     keyctl
