@@ -125,10 +125,12 @@ other mounts and the environment setup, so a path that covers their directory
 The masked set includes the EPICS command-line clients (`caget`, `caput`,
 `camonitor`, `cainfo`, `casw`, `caRepeater`, `pvget`, `pvput`, `pvmonitor`,
 `pvinfo`, `pvcall`, `pvlist`, `eget` and the `caproto-*` tools), so an agent
-cannot read or write PVs with them. Masking looks in `/usr/local/{bin,sbin}`,
-`/usr/{bin,sbin}` and `/{bin,sbin}`, not in other directories. It does not stop
-a Python library (pyepics, ophyd, caproto, p4p) from reaching the control
-system; only blocking the Channel Access and PV Access ports would.
+cannot read or write PVs with them. Masking looks in `/usr/{bin,sbin}` and
+`/{bin,sbin}`, where managed systems install them, and also in
+`/usr/local/{bin,sbin}` as a precaution: managed systems have none of these
+tools there. Other directories are not searched. Masking does not stop a Python
+library (pyepics, ophyd, caproto, p4p) from reaching the control system; only
+blocking the Channel Access and PV Access ports would.
 
 Tool-specific options are listed in each wrapper's section below.
 
