@@ -36,6 +36,7 @@
 #   - SSH binaries: masked (ssh, scp, sftp, ssh-agent, etc.)
 #   - Network tools: masked (telnet, nc/ncat, socat, rsync, rsh)
 #   - Kerberos tools: masked (kinit, klist, kdestroy, kswitch)
+#   - Control system tools: masked (caget, caput, camonitor, pvget, pvput, caproto-*)
 #   - Privilege escalation: masked (sudo, su, pkexec)
 #   - Namespace tools: masked (nsenter, unshare, chroot)
 #   - Keyring tools: masked (keyctl)

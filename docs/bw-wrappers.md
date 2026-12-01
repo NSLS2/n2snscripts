@@ -122,6 +122,23 @@ rejected. The masks on privileged binaries are the very last step, applied after
 other mounts and the environment setup, so a path that covers their directory
 (for example `--ro-path /usr`) does not undo them.
 
+The masked set includes the EPICS command-line clients, so an agent cannot read
+or write PVs with them: the Channel Access tools of EPICS Base (`caget`, `caput`,
+`camonitor`, `cainfo`, `casw`, `caRepeater`, `catime`, `acctst`, `caConnTest`,
+`caEventRate`), the PV Access tools of pvAccessCPP (`pvget`, `pvput`,
+`pvmonitor`, `pvinfo`, `pvcall`, `pvlist`), the PVXS tools (`pvxget`, `pvxput`,
+`pvxmonitor`, `pvxinfo`, `pvxcall`, `pvxlist`) and caproto's `caproto-get`,
+`caproto-put`, `caproto-monitor` and `caproto-repeater`. Each name was checked
+against the upstream Makefiles or `setup.py` that build it (EPICS Base 7.0
+`modules/ca/src/{tools,client}`, pvAccessCPP `pvtoolsSrc`, PVXS `tools`, caproto
+`setup.py`). `eget` is not masked: pvAccessCPP stopped shipping it with 6.1.0.
+Masking looks in `/usr/{bin,sbin}` and
+`/{bin,sbin}`, where managed systems install them, and also in
+`/usr/local/{bin,sbin}` as a precaution: managed systems have none of these
+tools there. Other directories are not searched. Masking does not stop a Python
+library (pyepics, ophyd, caproto, p4p) from reaching the control system; only
+blocking the Channel Access and PV Access ports would.
+
 Tool-specific options are listed in each wrapper's section below.
 
 ## N2C access tokens
