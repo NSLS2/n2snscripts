@@ -143,8 +143,10 @@
 # endpoint is used as it is; the general one gets /v1/<signal> appended, except
 # with grpc; OTEL_EXPORTER_OTLP[_<SIGNAL>]_PROTOCOL picks grpc, http/protobuf
 # (the default) or http/json; OTEL_<SIGNAL>_EXPORTER=none turns a signal off.
-# Signals without an endpoint are left to config.toml (metrics: the vendor
-# overrides' none; the options below come after them, so an exporter wins).
+# A signal without an endpoint, switched off or unusable gets "none", and so
+# does every signal when telemetry is off, so an exporter in config.toml never
+# runs (these options come after the vendor overrides, so an exporter wins
+# over their metrics "none").
 # analytics.enabled=false
 # stops the analytics to OpenAI (and the built-in metrics exporter to
 # ab.chatgpt.com); otel.log_sse_deltas=false leaves out the streaming
@@ -630,26 +632,24 @@ build_codex_env() {
 
 # _otel_signal SIGNAL
 #   Set _OTEL_ARG to the -c value that configures SIGNAL (logs, traces or
-#   metrics) from the standard OTEL_* variables, or to "" to leave it to
-#   config.toml.  Codex's keys: exporter (logs), trace_exporter,
-#   metrics_exporter.
+#   metrics) from the standard OTEL_* variables: an exporter, or "none" when
+#   the signal has no endpoint, is switched off or cannot be used, so a
+#   config.toml exporter never runs in its place.  Codex's keys: exporter
+#   (logs), trace_exporter, metrics_exporter.
 _otel_signal() {
     local _sig="$1" _up _key _sel _list _ep _pr _url _proto _toml _value
     local _url_re='^https?://[^[:space:]"\\]+$'
-    _OTEL_ARG=""
     _up="${_sig^^}"
     case "${_sig}" in
         logs) _key=exporter ;;
         traces) _key=trace_exporter ;;
         metrics) _key=metrics_exporter ;;
     esac
+    _OTEL_ARG="otel.${_key}=\"none\""
     _sel="OTEL_${_up}_EXPORTER"
     _list="${!_sel:-}"
     _list="${_list// /}"
-    if [[ -n "${_list}" && ",${_list}," != *,otlp,* ]]; then
-        [[ "${_list}" != none ]] || _OTEL_ARG="otel.${_key}=\"none\""
-        return 0
-    fi
+    [[ -z "${_list}" || ",${_list}," == *,otlp,* ]] || return 0
     _ep="OTEL_EXPORTER_OTLP_${_up}_ENDPOINT"
     _pr="OTEL_EXPORTER_OTLP_${_up}_PROTOCOL"
     _proto="${!_pr:-${OTEL_EXPORTER_OTLP_PROTOCOL:-http/protobuf}}"
@@ -685,23 +685,22 @@ _otel_signal() {
 resolve_codex_otel() {
     local _sig
     OTEL_ENABLED=0
-    OTEL_CODEX_ARGS=()
+    # Off: no exporter at all, whatever config.toml says (metrics are also
+    # "none" in CODEX_VENDOR_OFF_ARGS).
+    OTEL_CODEX_ARGS=(-c 'otel.exporter="none"' -c 'otel.trace_exporter="none"' -c 'otel.metrics_exporter="none"')
     OTEL_ENDPOINTS=()
     otel_requested || return 0
-    OTEL_ENABLED=1
     # log_sse_deltas=false: skip the streaming fragments (*.delta events),
     # most of the log volume; errors, completions and metrics are kept.
-    OTEL_CODEX_ARGS=(-c analytics.enabled=false -c otel.log_sse_deltas=false)
+    local -a _args=(-c analytics.enabled=false -c otel.log_sse_deltas=false)
     for _sig in logs traces metrics; do
         _otel_signal "${_sig}"
-        [[ -z "${_OTEL_ARG}" ]] || OTEL_CODEX_ARGS+=(-c "${_OTEL_ARG}")
+        _args+=(-c "${_OTEL_ARG}")
     done
-    if [[ ${#OTEL_ENDPOINTS[@]} -eq 0 ]]; then
-        # Every signal turned off or unusable: leave Codex as configured.
-        OTEL_ENABLED=0
-        OTEL_CODEX_ARGS=()
-        return 0
-    fi
+    # Every signal turned off or unusable: everything stays off.
+    [[ ${#OTEL_ENDPOINTS[@]} -gt 0 ]] || return 0
+    OTEL_ENABLED=1
+    OTEL_CODEX_ARGS=("${_args[@]}")
     otel_loopback_check bwcodex "${OTEL_ENDPOINTS[@]}"
     otel_credential_warnings bwcodex
 }
@@ -717,10 +716,11 @@ build_codex_otel_env() {
 }
 
 # build_codex_otel_args
-#   Put the exporter options before the Codex arguments.  Codex command only:
-#   a --exec command takes no codex options.
+#   Put the exporter options (or, with telemetry off, "none" for every
+#   exporter) before the Codex arguments.  Codex command only: a --exec
+#   command takes no codex options.
 build_codex_otel_args() {
-    [[ "${OTEL_ENABLED}" -eq 1 && -z "${TEST_CMD}" ]] || return 0
+    [[ -z "${TEST_CMD}" ]] || return 0
     TOOL_ARGS=("${OTEL_CODEX_ARGS[@]}" ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"})
 }
 

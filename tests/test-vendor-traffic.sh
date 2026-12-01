@@ -72,6 +72,14 @@ done
 printf '#!/bin/sh\necho "opencode v2.4.1"\n' > "${T}/oc2/opencode.exe"
 chmod +x "${T}/oc2/opencode.exe"
 
+# Any OTEL_* variable of the machine running the tests is removed first: with
+# one, the launchers turn telemetry on and the command lines change.
+mapfile -t HOST_OTEL < <(compgen -e | grep '^OTEL_' || true)
+UNSET=()
+for _v in ${HOST_OTEL[@]+"${HOST_OTEL[@]}"}; do
+    UNSET+=(-u "${_v}")
+done
+
 # run LAUNCHER [VAR=VALUE ...] -- ARGS...: dry-run LAUNCHER (bwopencode2 through
 # its own harness); sets OUT, ERR, RC.
 run() {
@@ -88,7 +96,7 @@ run() {
     else
         _cmd=("${HARNESS}" "${_launcher}")
     fi
-    OUT="$(cd "${T}/work" && env -u OPENCODE_CONFIG_CONTENT -u OPENCODE_PASSWORD \
+    OUT="$(cd "${T}/work" && env ${UNSET[@]+"${UNSET[@]}"} -u OPENCODE_CONFIG_CONTENT -u OPENCODE_PASSWORD \
         -u OPENCODE_SERVER_PASSWORD -u OPENCODE2_DB_GUARD \
         -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u CODEX_HOME -u CLAUDE_CONFIG_DIR \
         HOME="${T}/home" PATH="${T}/bin:${PATH}" AIFAPIM_HOST=gateway.invalid AIFAPIM_API_KEY=stub-key \
@@ -200,7 +208,8 @@ for _c in 'analytics.enabled=false' 'otel.metrics_exporter=\"none\"' 'feedback.e
     'features.remote_plugin=false' 'features.apps=false'; do
     check "bwcodex: -c ${_c}" contains "${CMDLINE}" "-c ${_c} "
 done
-check 'bwcodex: the overrides come before the user arguments' contains "${CMDLINE}" '-c features.apps=false -c developer_instructions='
+check 'bwcodex: the overrides come before the user arguments' \
+    bash -c '[[ "$1" =~ -c\ features.apps=false\ (-c\ [^\ ]+\ )*-c\ developer_instructions= ]]' _ "${CMDLINE}"
 check 'bwcodex: the user arguments are kept, at the end' ends_with "${CMDLINE}" ' exec hello'
 check 'bwcodex: host CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG is dropped' \
     [ "$(env_lines "${OUT}" CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG)" -eq 0 ]

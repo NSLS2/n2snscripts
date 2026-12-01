@@ -937,9 +937,9 @@ project value cannot turn them back on:
 | `bwopencode` | environment | `OPENCODE_DISABLE_MODELS_FETCH=1` (hourly in OpenCode 1), `OPENCODE_DISABLE_AUTOUPDATE=1`; host switches that turn on web search through Exa or Parallel (including `OPENCODE_EXPERIMENTAL`) and `OPENCODE_ALWAYS_NOTIFY_UPDATE` are dropped |
 | all OpenCode launchers | `OPENCODE_CONFIG_CONTENT` (always set, also with `--exec`) | `"disabled_providers": ["opencode"]` (the hosted provider at `opencode.ai/inference/...`), `"share": "disabled"`, `"autoupdate": false` |
 | `bwopenchamber` | environment | `OPENCHAMBER_UPDATE_API_URL=http://127.0.0.1:9/` (the update check goes to the discard port of the sandbox's own loopback), besides enterprise mode and `OPENCHAMBER_PUSH_RELAY_DISABLED=true` |
-| `bwclaude` | the same variables in the sandbox environment, and a managed settings file deployed by ansible (`/etc/claude-code/bwclaude/managed-settings.json`, compliance role) that the launcher mounts read-only at `/etc/claude-code/managed-settings.d/50-bwclaude.json`; a small managed settings file the launcher writes itself, mounted read-only at `/etc/claude-code/managed-settings.d/40-bwclaude-launcher.json`, with only `skipWebFetchPreflight` and `disablePluginDirectory`, so the two calls that have no variable are off even before ansible deploys its file (until then a `settings.json` can still override the variables) | `env`: `CLAUDE_CODE_USE_FOUNDRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1`, `DISABLE_UPDATES=1`, `DISABLE_FEEDBACK_COMMAND=1`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`, `CLAUDE_CODE_MODEL_CATALOG=0`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`, `CLAUDE_CODE_DISABLE_ARTIFACT=1`, `DISABLE_LOGIN_COMMAND=1`, and `0` for every other provider switch (`CLAUDE_CODE_USE_{BEDROCK,VERTEX,GATEWAY,MANTLE,ANTHROPIC_AWS,ANTHROPIC_GOOGLE_CLOUD}`), `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` and `CLAUDE_CODE_ENABLE_TELEMETRY`, so a user or project `settings.json` cannot select another provider or turn telemetry on (the managed file repeats them in its `env`, which does outrank a `settings.json`); settings in the managed file: `skipWebFetchPreflight` (the WebFetch domain check, which sends each host name to `api.anthropic.com`), `disablePluginDirectory`, `disableClaudeAiConnectors`, `enableArtifact: false`, `disableRemoteControl`, `feedbackSurveyRate: 0` |
+| `bwclaude` | the same variables in the sandbox environment, and a managed settings file deployed by ansible (`/etc/claude-code/bwclaude/managed-settings.json`, compliance role) that the launcher mounts read-only at `/etc/claude-code/managed-settings.d/50-bwclaude.json`; a small managed settings file the launcher writes itself, mounted read-only at `/etc/claude-code/managed-settings.d/40-bwclaude-launcher.json`, with only `skipWebFetchPreflight` and `disablePluginDirectory`, so the two calls that have no variable are off even before ansible deploys its file (until then a `settings.json` can still override the variables) | `env`: `CLAUDE_CODE_USE_FOUNDRY=1`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`, `DISABLE_TELEMETRY=1`, `DISABLE_ERROR_REPORTING=1`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS=1`, `DISABLE_UPDATES=1`, `DISABLE_FEEDBACK_COMMAND=1`, `CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY=1`, `CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL=1`, `CLAUDE_CODE_MODEL_CATALOG=0`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL=1`, `CLAUDE_CODE_DISABLE_ARTIFACT=1`, `DISABLE_LOGIN_COMMAND=1`, and `0` for every other provider switch (`CLAUDE_CODE_USE_{BEDROCK,VERTEX,GATEWAY,MANTLE,ANTHROPIC_AWS,ANTHROPIC_GOOGLE_CLOUD}`), `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` and `CLAUDE_CODE_ENABLE_TELEMETRY`, so a user or project `settings.json` cannot select another provider (the managed file repeats them in its `env`, which does outrank a `settings.json`); `CLAUDE_CODE_ENABLE_TELEMETRY` is the exception: a third managed file the launcher writes, `60-bwclaude-telemetry.json`, sorts after the ansible one and sets it to `1` when the host's `OTEL_*` settings turn [telemetry](#claude-code-telemetry) on and `0` otherwise; settings in the managed file: `skipWebFetchPreflight` (the WebFetch domain check, which sends each host name to `api.anthropic.com`), `disablePluginDirectory`, `disableClaudeAiConnectors`, `enableArtifact: false`, `disableRemoteControl`, `feedbackSurveyRate: 0` |
 | `bwclaude` | host variables replaced or dropped | the host value of every variable above is replaced by the forced one (including the provider switches, `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` and `CLAUDE_CODE_ENABLE_TELEMETRY`); `CLAUDE_CODE_MANAGED_SETTINGS_PATH` is dropped |
-| `bwcodex` | `-c` overrides before the user's arguments (not for `--exec`) | `analytics.enabled=false` and `otel.metrics_exporter="none"` (metrics to `ab.chatgpt.com`, analytics events to `chatgpt.com`), `feedback.enabled=false`, `check_for_update_on_startup=false`, `features.daemon_auto_start=false` (the background server would not get the overrides; Codex runs its server in-process instead), `features.plugins=false`, `features.remote_plugin=false`, `features.apps=false`; host `CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG` is dropped |
+| `bwcodex` | `-c` overrides before the user's arguments (not for `--exec`) | `analytics.enabled=false` and `otel.metrics_exporter="none"` (metrics to `ab.chatgpt.com`, analytics events to `chatgpt.com`; the [telemetry](#codex-telemetry) options come after them and set every `[otel]` exporter, to the host's `OTEL_*` endpoint or to `none`), `feedback.enabled=false`, `check_for_update_on_startup=false`, `features.daemon_auto_start=false` (the background server would not get the overrides; Codex runs its server in-process instead), `features.plugins=false`, `features.remote_plugin=false`, `features.apps=false`; host `CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG` is dropped |
 
 Why these layers: a variable alone is not enough for Claude Code, because the
 `env` block of a user's `~/.claude/settings.json` overrides inherited variables
@@ -1037,7 +1037,7 @@ variables are printed to stderr. To permit another variable, add it to
 
 `bwopencode` and `bwopencode2` send OpenCode's OpenTelemetry logs and traces
 wherever the launcher's environment says, with the same switch as
-[`bwcodex`](#telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and
+[`bwcodex`](#codex-telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set and
 `OTEL_SDK_DISABLED` is not `true`, and off otherwise. The code is shared
 (`resolve_opencode_otel` and `build_opencode_otel_env` in the library).
 
@@ -1916,7 +1916,7 @@ On shared accounts, auth is ephemeral. On a personal machine, run
 
 `bwclaude` sends Claude Code's OpenTelemetry logs (events), metrics and traces
 wherever the launcher's environment says, with the same rules as
-[`bwcodex`](#telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` (or a
+[`bwcodex`](#codex-telemetry): on when `OTEL_EXPORTER_OTLP_ENDPOINT` (or a
 per-signal `OTEL_EXPORTER_OTLP_{LOGS,TRACES,METRICS}_ENDPOINT`) is set and
 `OTEL_SDK_DISABLED` is not `true`, and off otherwise. A host
 `CLAUDE_CODE_ENABLE_TELEMETRY=0` turns it off too.
@@ -1955,11 +1955,23 @@ options are added.
   and `/feedback` uploads to Anthropic are already off, so there is nothing to
   turn off. Without the `OTEL_LOG_*` switches the events carry token counts,
   costs, durations, tool names and decisions, not content.
-- **`settings.json` wins.** An `env` block in `managed-settings.json`, the
-  user's `settings.json` or `settings.local.json` overrides the environment the
-  launcher sets; the launcher names the telemetry keys it finds there in a
-  warning. Whether an `env` block in the project's `.claude/settings.json` can
-  do the same (unwarned) is to be verified.
+- **The on/off switch is managed.** `CLAUDE_CODE_ENABLE_TELEMETRY` is also
+  set, `1` or `0` with the decision above, in a managed settings file the
+  launcher writes for each launch and mounts read-only at
+  `/etc/claude-code/managed-settings.d/60-bwclaude-telemetry.json`. Drop-ins
+  are merged in name order, `env` key by key, so it decides the switch over
+  the ansible file (`50-bwclaude.json`, whose `env` repeats the vendor-off
+  `CLAUDE_CODE_ENABLE_TELEMETRY=0`) and over every `settings.json`: no
+  settings file can turn telemetry on without the host's `OTEL_*` settings,
+  or off with them. With `0`, Claude Code also drops a developer-set
+  `BETA_TRACING_ENDPOINT`.
+- **`settings.json` can still redirect.** An `env` block in
+  `managed-settings.json`, the ansible file, the user's `settings.json` or
+  `settings.local.json` that sets `OTEL_*` overrides the endpoints and
+  exporters the launcher sets; the launcher names the keys it finds there in a
+  warning. A project's `.claude/settings.json` cannot turn export on or choose
+  where it goes (Claude Code ignores the exporter variables there), only switch
+  a signal off with `OTEL_<SIGNAL>_EXPORTER=none`.
 - **Metrics are cumulative** by default (Claude Code's own default is delta,
   which Prometheus refuses), and metrics are sent every 60 s unless
   `OTEL_METRIC_EXPORT_INTERVAL` says otherwise, so a very short session may
@@ -2035,7 +2047,7 @@ Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 agent tool calls. The outer `bwrap` here is complementary — it scopes
 the entire Codex process tree, not just agent-issued commands.
 
-### OpenCode server telemetry
+### Codex telemetry
 
 `bwcodex` sends Codex's OpenTelemetry logs, traces and metrics wherever the
 launcher's environment says, using the standard OpenTelemetry variables. There
@@ -2056,8 +2068,8 @@ Codex does not read these variables for its exporters (it takes them from its
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Base URL for every signal: `/v1/logs`, `/v1/traces` or `/v1/metrics` is appended (not with `grpc`, where it is used as it is) |
 | `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT` | That signal's URL, used as it is; wins over the base URL |
 | `OTEL_EXPORTER_OTLP[_<SIGNAL>]_PROTOCOL` | `http/protobuf` (default) or `http/json` become `otlp-http` with `protocol="binary"` or `"json"`; `grpc` becomes `otlp-grpc`. Anything else: a warning, and that signal is not exported |
-| `OTEL_<SIGNAL>_EXPORTER` | `none` turns that signal off (`otel.<key>="none"`); any list without `otlp` leaves it alone |
-| `OTEL_SDK_DISABLED=true` | Telemetry off |
+| `OTEL_<SIGNAL>_EXPORTER` | Any list without `otlp` (`none`, `console`) turns that signal off (`otel.<key>="none"`) |
+| `OTEL_SDK_DISABLED=true` | Telemetry off: all three exporters `none`, whatever `config.toml` says |
 | `OTEL_RESOURCE_ATTRIBUTES` | Kept, with the session's tags added after it |
 | `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | Kept; when unset, `5000` (ms) and `cumulative` |
 | `OTEL_EXPORTER_OTLP_<SIGNAL>_TIMEOUT`, `OTEL_EXPORTER_OTLP[_METRICS]_COMPRESSION` | Passed through |
@@ -2068,7 +2080,7 @@ With telemetry on:
 
 | Part | What the launcher adds |
 | --- | --- |
-| Codex options | `-c analytics.enabled=false`, `-c otel.log_sse_deltas=false`, and for each signal with an endpoint `-c otel.exporter=…` (logs), `otel.trace_exporter=…` or `otel.metrics_exporter=…`, for example `{otlp-http={endpoint="https://otel.example.org:4318/v1/logs",protocol="binary"}}`. Signals without an endpoint are left to `config.toml`, except metrics, which the vendor overrides set to `none`; these options come after the vendor overrides, so an explicit metrics exporter wins. Not added to a `--exec` command |
+| Codex options | `-c analytics.enabled=false`, `-c otel.log_sse_deltas=false`, and for each signal with an endpoint `-c otel.exporter=…` (logs), `otel.trace_exporter=…` or `otel.metrics_exporter=…`, for example `{otlp-http={endpoint="https://otel.example.org:4318/v1/logs",protocol="binary"}}`. A signal without an endpoint, switched off (`OTEL_<SIGNAL>_EXPORTER` without `otlp`) or refused with a warning gets `none`, and with telemetry off all three are `none`, so an exporter in `config.toml` never runs; these options come after the vendor overrides, so an explicit metrics exporter wins. Not added to a `--exec` command |
 | Environment | `OTEL_RESOURCE_ATTRIBUTES` (the host's, then `service.instance.id` and `bwrap.session`, both `BWRAP_SESSION`, `bwrap.launcher=bwcodex`, `user.name`), the timeout and temporality above. Also for `--exec` |
 | Sandbox context | One line telling the agent where its telemetry goes |
 

@@ -75,20 +75,22 @@ codex_line() { grep -F -- "-- ${T}/bin/codex" <<< "${OUT}"; }
 EP=OTEL_EXPORTER_OTLP_ENDPOINT
 C=https://otel.example.org:4318
 
-# ── no OTEL settings: nothing changes ────────────────────────────────────
+# ── no OTEL settings: every exporter off ─────────────────────────────────
 
 run --
 check 'a plain launch succeeds' rc_is 0
 check 'no OTEL variables' lacks "${OUT}" 'OTEL_'
-check 'no exporter options' lacks "${OUT}" 'otel.exporter'
-check '... nor trace exporter' lacks "${OUT}" 'otel.trace_exporter'
+check 'the logs exporter is off, whatever config.toml says' contains "$(codex_line)" '-c otel.exporter=\"none\"'
+check '... and the trace exporter' contains "$(codex_line)" '-c otel.trace_exporter=\"none\"'
+check '... and the metrics exporter' contains "$(codex_line)" '-c otel.metrics_exporter=\"none\"'
+check '... and no exporter is configured' lacks "${OUT}" '={otlp-'
 check '... nor delta filter' lacks "${OUT}" 'otel.log_sse_deltas'
 check 'analytics are set once, by the vendor overrides' [ "$(grep -o 'analytics.enabled' <<< "$(codex_line)" | wc -l)" -eq 1 ]
 check 'no forward is added' contains "${OUT}" "BWRAP_NET_HOST_PORTS=''"
 check 'the --otel option is gone' lacks "$(
                                            run -- --otel
                                                           echo "${OUT}${ERR}"
-)"                                                                              'otel.exporter'
+)"                                                                              'otel.exporter=\{'
 
 # ── one general endpoint ─────────────────────────────────────────────────
 
@@ -128,15 +130,16 @@ check '... the others still use the general one' contains "$(codex_line)" 'https
 run OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=https://logs.example.org/v1/logs --
 line="$(codex_line)"
 check 'a single signal endpoint turns telemetry on' contains "${line}" 'otel.exporter=\{otlp-http=\{endpoint=\"https://logs.example.org/v1/logs\"'
-check '... other signals are left to config.toml' lacks "${line}" 'otel.trace_exporter'
-check '... metrics are left to the vendor overrides (none)' contains "${line}" 'otel.metrics_exporter=\"none\"'
+check '... other signals are off, whatever config.toml says' contains "${line}" 'otel.trace_exporter=\"none\"'
+check '... metrics too' contains "${line##*otel.trace_exporter=}" 'otel.metrics_exporter=\"none\"'
 check '... and no exporter is set for them' lacks "${line}" 'otel.metrics_exporter=\{'
 
 run "${EP}=${C}" OTEL_TRACES_EXPORTER=none --
 check 'OTEL_TRACES_EXPORTER=none turns traces off' contains "$(codex_line)" 'otel.trace_exporter=\"none\"'
 
 run "${EP}=${C}" OTEL_SDK_DISABLED=true --
-check 'OTEL_SDK_DISABLED=true turns telemetry off' lacks "${OUT}" 'otel.exporter'
+check 'OTEL_SDK_DISABLED=true turns telemetry off' contains "$(codex_line)" '-c otel.exporter=\"none\"'
+check '... and no exporter is configured' lacks "${OUT}" '={otlp-'
 check '... and the delta filter is not added' lacks "${OUT}" 'otel.log_sse_deltas'
 
 # ── protocols ────────────────────────────────────────────────────────────
@@ -151,7 +154,9 @@ check 'http/json uses the json protocol' count_is "$(codex_line)" 'protocol=\"js
 
 run "${EP}=${C}" OTEL_EXPORTER_OTLP_PROTOCOL=carrier-pigeon --
 check 'an unknown protocol is refused with a warning' contains "${ERR}" "unknown OTLP protocol 'carrier-pigeon'"
-check '... and telemetry stays off' lacks "${OUT}" 'otel.exporter'
+check '... and telemetry stays off' lacks "${OUT}" '={otlp-'
+check '... the logs exporter is none' contains "$(codex_line)" '-c otel.exporter=\"none\"'
+check '... and the trace exporter' contains "$(codex_line)" '-c otel.trace_exporter=\"none\"'
 
 run "${EP}=https://otel.example.org/\"bad" --
 check 'an endpoint that is not a plain URL is refused' contains "${ERR}" 'is not an http(s) URL'

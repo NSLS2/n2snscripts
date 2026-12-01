@@ -1061,7 +1061,7 @@ drop_sandbox_env() {
 
 # ── OpenTelemetry export ─────────────────────────────────────────
 # Shared by the launchers that send their tool's telemetry where the host's
-# standard OTEL_* variables say (see "Telemetry" in docs/bw-wrappers.md).
+# standard OTEL_* variables say (see "Codex telemetry" in docs/bw-wrappers.md).
 # Each launcher works out its own signals and endpoints; these helpers do the
 # common checks and set the session's environment.
 

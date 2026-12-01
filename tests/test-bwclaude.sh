@@ -80,6 +80,10 @@ check 'a plain launch succeeds' rc_is 0
 check 'no OTEL variables' lacks "${OUT}" 'OTEL_'
 check 'telemetry is not turned on' lacks "${OUT}" '--setenv CLAUDE_CODE_ENABLE_TELEMETRY 1'
 check 'no tracing beta' lacks "${OUT}" 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA'
+check 'the managed telemetry switch is mounted after the ansible file' \
+    grep -qE -- '--ro-bind-data [0-9]+ /etc/claude-code/managed-settings.d/60-bwclaude-telemetry.json' <<< "${OUT}"
+check '... and says off, so no settings.json can turn telemetry on' \
+    contains "${OUT}" '# {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0"}}'
 check 'no forward is added' contains "${OUT}" "BWRAP_NET_HOST_PORTS=''"
 
 run OTEL_LOGS_EXPORTER=otlp OTEL_LOG_USER_PROMPTS=1 --
@@ -90,6 +94,8 @@ check 'OTEL settings without an endpoint stay outside' lacks "${OUT}" 'OTEL_'
 run "${EP}=${C}" --
 check 'a launch with an endpoint succeeds' rc_is 0
 check 'telemetry is turned on' contains "${OUT}" '--setenv CLAUDE_CODE_ENABLE_TELEMETRY 1'
+check '... also in the managed telemetry switch, over the ansible file' \
+    contains "${OUT}" '# {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1"}}'
 check 'the endpoint is passed in as it is' contains "${OUT}" "  ${EP}=${C} "
 check 'logs are exported over OTLP' contains "${OUT}" '--setenv OTEL_LOGS_EXPORTER otlp'
 check 'metrics are exported over OTLP' contains "${OUT}" '--setenv OTEL_METRICS_EXPORTER otlp'
@@ -129,6 +135,7 @@ check 'OTEL_SDK_DISABLED=true turns telemetry off' lacks "${OUT}" '--setenv CLAU
 
 run "${EP}=${C}" CLAUDE_CODE_ENABLE_TELEMETRY=0 --
 check 'CLAUDE_CODE_ENABLE_TELEMETRY=0 turns telemetry off' lacks "${OUT}" 'OTEL_'
+check '... also in the managed telemetry switch' contains "${OUT}" '# {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "0"}}'
 
 # ── protocols ────────────────────────────────────────────────────────────
 

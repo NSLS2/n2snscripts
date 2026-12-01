@@ -133,8 +133,12 @@
 # redacts prompts and tool details unless they are set.  Its own metrics to
 # Anthropic are already off in Foundry mode.  The session tags, timeout,
 # temporality and credential rules are the same as bwcodex's (see
-# build_otel_session_env in the library).  An "env" block in the user's
-# settings.json overrides all of this (a warning says so).  No port is
+# build_otel_session_env in the library).  CLAUDE_CODE_ENABLE_TELEMETRY is
+# also set, to 1 or 0, in a managed settings file the launcher writes
+# (CLAUDE_TELEMETRY_SETTINGS_PATH), so no settings.json and not the ansible
+# file can turn telemetry on without the host's OTEL_* settings, or off with
+# them.  An "env" block in a settings.json that sets OTEL_* overrides the
+# endpoints and exporters (a warning says so).  No port is
 # forwarded: a collector on the host's loopback needs --host-port (a warning
 # says which).
 
@@ -638,7 +642,11 @@ CLAUDE_VENDOR_OFF_ENV=(
     # and feature flags back on, so it is pinned off.
     # https://code.claude.com/docs/en/env-vars
     CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=0
-    # Turns on OpenTelemetry metrics and logs export; pinned off.
+    # Turns on OpenTelemetry metrics and logs export; off by default.  Not a
+    # vendor switch (the export goes only where OTEL_* says): with the host's
+    # OTEL_* settings, build_claude_otel_env sets it to 1, and the launcher's
+    # telemetry settings file (CLAUDE_TELEMETRY_SETTINGS_PATH) decides it over
+    # every settings.json and the ansible file.
     # https://code.claude.com/docs/en/env-vars
     # (see also https://code.claude.com/docs/en/monitoring-usage)
     CLAUDE_CODE_ENABLE_TELEMETRY=0
@@ -691,9 +699,22 @@ CLAUDE_LAUNCHER_SETTINGS_JSON='{
     "disablePluginDirectory": true
 }'
 
-# Mount both read-only, so the agent cannot change them: the launcher's file
+# The telemetry switch, in a managed settings file of its own that the launcher
+# writes for each launch: {"env": {"CLAUDE_CODE_ENABLE_TELEMETRY": "1"}} when
+# the host's OTEL_* settings turn telemetry on (resolve_claude_otel), "0"
+# otherwise.  Drop-ins are merged in name order and "env" key by key, so this
+# file, sorting after the ansible one (50-bwclaude.json, which repeats
+# CLAUDE_VENDOR_OFF_ENV and so says "0"), decides the switch over it and over
+# every settings.json; with "0" Claude Code also drops a developer-set
+# BETA_TRACING_ENDPOINT.  Endpoints and the other OTEL_* settings stay in the
+# environment (build_claude_otel_env).
+#   https://code.claude.com/docs/en/managed-settings (managed-settings.d merge)
+#   https://code.claude.com/docs/en/monitoring-usage#how-managed-settings-lock-the-otlp-destination
+CLAUDE_TELEMETRY_SETTINGS_PATH=/etc/claude-code/managed-settings.d/60-bwclaude-telemetry.json
+
+# Mount them read-only, so the agent cannot change them: the launcher's files
 # always (from a descriptor), the ansible file when the host has it.  Must run
-# after build_etc_mounts (which sets up /etc).
+# after build_etc_mounts (which sets up /etc) and resolve_claude_otel.
 build_claude_vendor_settings() {
     bwrap_fd_from_data "Claude Code managed settings, mounted at ${CLAUDE_LAUNCHER_SETTINGS_PATH}" \
         "${CLAUDE_LAUNCHER_SETTINGS_JSON}"
@@ -702,6 +723,9 @@ build_claude_vendor_settings() {
         --dir "${CLAUDE_LAUNCHER_SETTINGS_PATH%/*}"
         --ro-bind-data "${_BWRAP_FD}" "${CLAUDE_LAUNCHER_SETTINGS_PATH}"
     )
+    bwrap_fd_from_data "Claude Code telemetry switch, mounted at ${CLAUDE_TELEMETRY_SETTINGS_PATH}" \
+        "{\"env\": {\"CLAUDE_CODE_ENABLE_TELEMETRY\": \"${OTEL_ENABLED}\"}}"
+    BWRAP_ARGS+=(--ro-bind-data "${_BWRAP_FD}" "${CLAUDE_TELEMETRY_SETTINGS_PATH}")
     [[ -f "${CLAUDE_VENDOR_SETTINGS_SRC}" ]] || return 0
     build_managed_ro_bind "${CLAUDE_VENDOR_SETTINGS_SRC}" "${CLAUDE_VENDOR_SETTINGS_PATH}"
 }
@@ -813,9 +837,11 @@ build_claude_env() {
 # ── OpenTelemetry export ─────────────────────────────────────────
 # See "Telemetry" in the file header.
 
-# Settings keys that change where Claude Code's telemetry goes or whether it
-# is on; an "env" block that sets one overrides the launcher.
-_CLAUDE_OTEL_KEY_RE='"(OTEL_[A-Z_]+|CLAUDE_CODE_ENABLE_TELEMETRY|CLAUDE_CODE_ENHANCED_TELEMETRY_BETA)"[[:space:]]*:'
+# Settings keys that change where Claude Code's telemetry goes or which
+# signals are on; an "env" block that sets one overrides the launcher.
+# CLAUDE_CODE_ENABLE_TELEMETRY is not one: the launcher's own managed file
+# (CLAUDE_TELEMETRY_SETTINGS_PATH) decides it.
+_CLAUDE_OTEL_KEY_RE='"(OTEL_[A-Z_]+|CLAUDE_CODE_ENHANCED_TELEMETRY_BETA)"[[:space:]]*:'
 _CLAUDE_OTEL_URL_RE='^https?://[^[:space:]]+$'
 
 # resolve_claude_otel
@@ -871,8 +897,8 @@ resolve_claude_otel() {
     OTEL_ENABLED=1
     otel_loopback_check bwclaude "${OTEL_ENDPOINTS[@]}"
     otel_credential_warnings bwclaude
-    for _f in /etc/claude-code/managed-settings.json "${CLAUDE_HOME_DIR}/settings.json" \
-        "${CLAUDE_HOME_DIR}/settings.local.json"; do
+    for _f in /etc/claude-code/managed-settings.json "${CLAUDE_VENDOR_SETTINGS_SRC}" \
+        "${CLAUDE_HOME_DIR}/settings.json" "${CLAUDE_HOME_DIR}/settings.local.json"; do
         [[ -r "${_f}" ]] || continue
         _keys="$(grep -oE "${_CLAUDE_OTEL_KEY_RE}" "${_f}" | cut -d'"' -f2 | sort -u | paste -sd, -)" || true
         [[ -z "${_keys}" ]] || echo "Warning: bwclaude: ${_f} sets ${_keys//,/, }, which overrides the launcher's telemetry settings." >&2
