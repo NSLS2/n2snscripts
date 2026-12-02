@@ -967,6 +967,46 @@ options, `GH_TOKEN_*`).
   value `REDACTED`. Only the printed text is redacted; the real launch passes
   the real values.
 
+## Terminal capability queries (`bwopencode`, `bwopencode2`)
+
+When the TUI starts, OpenTUI (the library it draws with) sends the terminal a
+block of capability queries, and only afterwards switches to the alternate
+screen. The queries therefore reach the shell's own screen. A terminal that
+does not know them prints them: a line of boxed `ESC` glyphs and text such as
+`?1016$p` and `i=opentui-notifications:p=?` appears before the TUI starts, stays
+in the scrollback after it exits, and the next prompt begins on the same line.
+Seen with the VTE terminal on RHEL 8 workstations; newer terminals and tmux
+ignore the queries.
+
+The wrappers switch to the alternate screen themselves, as the last step before
+the sandbox starts (after their own messages, which stay in the scrollback), so
+the queries land there and are cleared. This is done only when a TUI will
+start and stdin and stdout are a terminal, because a command that prints text
+and exits would leave the shell on the alternate screen:
+
+- `bwopencode2` decides from its own argument guard, which already finds the
+  subcommand: it switches for no subcommand (`bwopencode2`, `bwopencode2 -s
+  ses_abc`, `bwopencode2 ~/proj`) and not for a subcommand (`run`, `auth`, ...),
+  for `--help`/`-h`, `--version`/`-v`, `--completions` or `--wizard` anywhere in
+  the arguments, `--exec` or `--serve`.
+- `bwopencode` switches only when it is given no arguments (and no `--exec`),
+  because it has no argument guard.
+
+Set `BWRAP_OPENTUI_ALTSCREEN=0` in the host environment to turn it off.
+Running inside tmux also avoids the printed queries.
+
+Known limit: if opencode exits before it draws anything (for example a bad
+option or a broken install), nothing is left running to switch back, so its
+error message is on the alternate screen and the shell stays there: the
+earlier output and scrollback are hidden, and the message may sit part way down
+a blank screen. Switch back with:
+
+```sh
+tput rmcup
+```
+
+(or `printf '\e[?1049l'`, or `reset`).
+
 ## `bwopencode`
 
 Launches [opencode](https://opencode.ai) inside a bubblewrap sandbox.
