@@ -1795,8 +1795,10 @@ proxy, which allows no host by default) and a read-only uv cache, so skill
 scripts that connect directly (`pvws.py`, the Loki, Mimir and NeDi readers, and
 others) fail inside it with a name resolution error (NSLS2/ansible#5196). With
 it off they run as they do under `bwopencode2`. What `bwclaude` then relies on
-is the outer sandbox: the home directory is not mounted, the blocked-path list
-applies to `--ro-path` and `--rw-path`, and the network is the sandbox's own
+is the outer sandbox: the home directory is not mounted, `--ro-path` and
+`--rw-path` refuse the credential directories that the managed
+`sandbox.filesystem.denyRead` list names (`~/.aws`, `~/.azure`, `~/.ssh`,
+`~/.config/gh`, `~/.docker`; `tests/test-blocked-paths.sh`), and the network is the sandbox's own
 (DNS logged by the relay). Claude Code's write protection for `.claude/`
 settings, hooks and `.mcp.json` in the working directory no longer applies.
 
