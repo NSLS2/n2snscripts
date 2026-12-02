@@ -1295,7 +1295,7 @@ serve_open_start() {
 # It also sets TOOL_STARTS_TUI, for the terminal handling in
 # opentui_altscreen_prepare: 1 when the arguments start the TUI (no subcommand,
 # or a directory argument) and no argument asks for text only (--help, -h,
-# --version, -v, --completions, --wizard); otherwise 0.
+# --version, -v, --completions[=SHELL], --wizard); otherwise 0.
 TOOL_STARTS_TUI=0
 guard_tool_args() {
     local _n=${#TOOL_ARGS[@]} _i _arg _sub="" _sub_idx=-1 _has_standalone=0 _inject_front=0 _text_only=0
@@ -1335,7 +1335,7 @@ guard_tool_args() {
             --session | -s | --prompt | --log-level)
                 _i=$((_i + 2))
                 ;;
-            -h | --help | -v | --version | --completions | --wizard)
+            -h | --help | -v | --version | --completions | --completions=* | --wizard)
                 _text_only=1
                 break
                 ;;

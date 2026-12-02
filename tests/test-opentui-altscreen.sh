@@ -94,6 +94,8 @@ check '--version is not' is "$(starts_tui --version)" 0
 check '-v is not' is "$(starts_tui -v)" 0
 check '--version after other flags is not' is "$(starts_tui -s ses_abc --version)" 0
 check '--completions is not' is "$(starts_tui --completions bash)" 0
+check '--completions=SHELL is not' is "$(starts_tui --completions=bash)" 0
+check 'options written with = are still the TUI' is "$(starts_tui --session=ses_abc --prompt=--help)" 1
 check '--wizard is not' is "$(starts_tui --wizard)" 0
 check 'the wrapper adds --standalone, so --standalone alone is the TUI' is "$(starts_tui --standalone)" 1
 check '--standalone --version is not' is "$(starts_tui --standalone --version)" 0
