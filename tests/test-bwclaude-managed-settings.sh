@@ -6,7 +6,7 @@
 # needs no sandbox, no bwrap and no claude.  Needs bash 4 or newer.
 # Run on any host:  tests/test-bwclaude-managed-settings.sh
 
-# shellcheck disable=SC2034  # globals are read by the sourced script
+# shellcheck disable=SC2016,SC2034  # the bash -c script is single quoted on purpose; globals are read by the sourced script
 set -uo pipefail
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -31,6 +31,11 @@ check() { # check DESCRIPTION CONDITION-COMMAND...
 }
 contains() { grep -qF -- "$2" <<< "$1"; }
 lacks() { ! grep -qF -- "$2" <<< "$1"; }
+
+# The launcher finds its library from its own path, not from the caller's $0,
+# so it can be sourced from any directory and by a script elsewhere.
+check 'bwclaude can be sourced from another directory' \
+    bash -c 'cd / && source "$1" && declare -F validate_extra_path > /dev/null' _ "${ROOT}/bin/bwclaude"
 
 MANAGED="$(mktemp -d "${ROOT}/.managed-test.XXXXXX")"
 trap 'rm -rf "${MANAGED}"' EXIT
