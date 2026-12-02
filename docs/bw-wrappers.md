@@ -1777,6 +1777,29 @@ mode. The wrapper forces `CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
 The legacy `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars are *not*
 honored in foundry mode and the wrapper no longer sets them.
 
+### Claude Code's own sandbox
+
+Where the managed settings (`/etc/claude-code/managed-settings.json`, from the
+`compliance` role) turn on Claude Code's own sandbox with
+`sandbox.failIfUnavailable`, `claude` refuses to start unless `bubblewrap` and
+`socat` are installed. `socat` is masked inside `bwclaude`, and `bwrap` already
+confines the session, so `bwclaude` also binds a drop-in,
+`/etc/claude-code/managed-settings.d/99-bwclaude.json`, that sets
+`sandbox.enabled` and `sandbox.failIfUnavailable` to `false`. Claude Code merges
+the drop-in after the managed file, so every other managed key stays in force.
+The drop-in is added only when the managed file exists, and only inside the
+sandbox: `claude` run outside `bwclaude` keeps the strict policy.
+
+The inner sandbox also has no direct network route (connections must use its
+proxy, which allows no host by default) and a read-only uv cache, so skill
+scripts that connect directly (`pvws.py`, the Loki, Mimir and NeDi readers, and
+others) fail inside it with a name resolution error (NSLS2/ansible#5196). With
+it off they run as they do under `bwopencode2`. What `bwclaude` then relies on
+is the outer sandbox: the home directory is not mounted, the blocked-path list
+applies to `--ro-path` and `--rw-path`, and the network is the sandbox's own
+(DNS logged by the relay). Claude Code's write protection for `.claude/`
+settings, hooks and `.mcp.json` in the working directory no longer applies.
+
 Additional options:
 
 | Option | Effect |
