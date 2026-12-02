@@ -1895,6 +1895,9 @@ main() {
         print_dry_run
     else
         serve_open_start
+        if [[ -z "${TEST_CMD}" && "${SERVE}" -eq 0 ]]; then
+            opentui_altscreen_prepare ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"}
+        fi
         launch_sandbox
     fi
 }

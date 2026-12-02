@@ -723,6 +723,9 @@ main() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         print_dry_run
     else
+        if [[ -z "${TEST_CMD}" ]]; then
+            opentui_altscreen_prepare ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"}
+        fi
         launch_sandbox
     fi
 }

@@ -967,6 +967,29 @@ options, `GH_TOKEN_*`).
   value `REDACTED`. Only the printed text is redacted; the real launch passes
   the real values.
 
+## Terminal capability queries (`bwopencode`, `bwopencode2`)
+
+When the TUI starts, OpenTUI (the library it draws with) sends the terminal a
+block of capability queries, and only afterwards switches to the alternate
+screen. The queries therefore reach the shell's own screen. A terminal that
+does not know them prints them: a line of boxed `ESC` glyphs and text such as
+`?1016$p` and `i=opentui-notifications:p=?` appears before the TUI starts, stays
+in the scrollback after it exits, and the next prompt begins on the same line.
+Seen with the VTE terminal on RHEL 8 workstations; newer terminals and tmux
+ignore the queries.
+
+The wrappers switch to the alternate screen themselves, as the last step before
+the sandbox starts (after their own messages, which stay in the scrollback), so
+the queries land there and are cleared. This is done only when a TUI will
+start: stdin and stdout are a terminal, and no argument is a subcommand or a
+prompt (`bwopencode2` and `bwopencode2 -s ses_abc` switch; `bwopencode2 run ...`,
+`--help`, `--exec` and `--serve` do not). If opencode fails before it draws
+anything, its error message is on the alternate screen and shows in the
+terminal until it is left.
+
+Set `BWRAP_OPENTUI_ALTSCREEN=0` in the host environment to turn it off.
+Running inside tmux also avoids the printed queries.
+
 ## `bwopencode`
 
 Launches [opencode](https://opencode.ai) inside a bubblewrap sandbox.
