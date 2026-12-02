@@ -61,5 +61,31 @@ if command -v python3 > /dev/null; then
         python3 -c 'import json,sys; json.loads(sys.argv[1])' "${_BWRAP_FD_DATA[${FD}]}"
 fi
 
+# The directory is a tmpfs of its own, read-only once everything is bound into
+# it, so a command cannot add a drop-in of its own.
+check 'the directory is a tmpfs, made before anything is bound into it' \
+    contains "${BWRAP_ARGS[*]}" "--tmpfs ${MANAGED} --ro-bind ${MANAGED}/managed-settings.json"
+check 'it is remounted read-only' contains "${BWRAP_ARGS[*]}" "--remount-ro ${MANAGED}"
+check '... after the last bind (the drop-in)' \
+    test "${BWRAP_ARGS[$((${#BWRAP_ARGS[@]} - 2))]}" = --remount-ro
+
+mkdir -p "${MANAGED}/.claude/skills"
+BWRAP_ARGS=()
+build_managed_claude_paths
+check 'skills: the tmpfs is made once' \
+    test "$(grep -o -- "--tmpfs ${MANAGED} " <<< "${BWRAP_ARGS[*]} " | wc -l)" -eq 1
+check '... and remounted read-only last' test "${BWRAP_ARGS[$((${#BWRAP_ARGS[@]} - 2))]}" = --remount-ro
+
+rm -f "${MANAGED}/managed-settings.json"
+BWRAP_ARGS=()
+build_managed_claude_paths
+check 'skills only: its own tmpfs, read-only' \
+    contains "${BWRAP_ARGS[*]}" "--tmpfs ${MANAGED} --dir ${MANAGED}/.claude"
+check '... remounted read-only' contains "${BWRAP_ARGS[*]}" "--remount-ro ${MANAGED}"
+rmdir "${MANAGED}/.claude/skills" "${MANAGED}/.claude"
+BWRAP_ARGS=()
+build_managed_claude_paths
+check 'nothing managed: no tmpfs and no remount' lacks "${BWRAP_ARGS[*]-}" "${MANAGED}"
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

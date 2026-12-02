@@ -1790,6 +1790,12 @@ the drop-in after the managed file, so every other managed key stays in force.
 The drop-in is added only when the managed file exists, and only inside the
 sandbox: `claude` run outside `bwclaude` keeps the strict policy.
 
+`/etc/claude-code` inside the sandbox is a tmpfs of its own, made read-only once
+the managed files and skills are bound into it. Without that, a command could
+write its own file into `managed-settings.d/` (Claude Code merges it after the
+managed file) and override the managed policy, which the inner sandbox used to
+prevent.
+
 The inner sandbox also has no direct network route (connections must use its
 proxy, which allows no host by default) and a read-only uv cache, so skill
 scripts that connect directly (`pvws.py`, the Loki, Mimir and NeDi readers, and
