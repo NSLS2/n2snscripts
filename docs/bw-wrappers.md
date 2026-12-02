@@ -983,12 +983,22 @@ the sandbox starts (after their own messages, which stay in the scrollback), so
 the queries land there and are cleared. This is done only when a TUI will
 start: stdin and stdout are a terminal, and no argument is a subcommand or a
 prompt (`bwopencode2` and `bwopencode2 -s ses_abc` switch; `bwopencode2 run ...`,
-`--help`, `--exec` and `--serve` do not). If opencode fails before it draws
-anything, its error message is on the alternate screen and shows in the
-terminal until it is left.
+`--help`, `--exec` and `--serve` do not).
 
 Set `BWRAP_OPENTUI_ALTSCREEN=0` in the host environment to turn it off.
 Running inside tmux also avoids the printed queries.
+
+Known limit: if opencode exits before it draws anything (for example a bad
+option or a broken install), nothing is left running to switch back, so its
+error message is on the alternate screen and the shell stays there: the
+earlier output and scrollback are hidden, and the message may sit part way down
+a blank screen. Switch back with:
+
+```sh
+tput rmcup
+```
+
+(or `printf '\e[?1049l'`, or `reset`).
 
 ## `bwopencode`
 
