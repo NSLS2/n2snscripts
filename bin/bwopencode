@@ -723,8 +723,10 @@ main() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         print_dry_run
     else
-        if [[ -z "${TEST_CMD}" ]]; then
-            opentui_altscreen_prepare ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"}
+        # Only with no arguments: bwopencode has no argument guard, so
+        # anything else could be a subcommand or text output.
+        if [[ -z "${TEST_CMD}" && ${#TOOL_ARGS[@]} -eq 0 ]]; then
+            opentui_altscreen_prepare
         fi
         launch_sandbox
     fi

@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Tests for the alternate-screen switch that keeps OpenTUI's capability
 # queries off the shell's screen (see "OpenTUI capability probes" in
-# lib/bwrap_sandbox_lib.sh): when opentui_altscreen_prepare asks for it, and
-# that launch_sandbox sends the switch after its own messages and before the
-# tool starts.
+# lib/bwrap_sandbox_lib.sh): which bwopencode2 arguments start the TUI (the
+# decision is made on the arguments after guard_tool_args has rewritten them),
+# when opentui_altscreen_prepare switches, and that launch_sandbox sends the
+# switch after its own messages and before the tool starts.
 #
-# Sources the library. A terminal is needed for some cases, so they run in a
+# Sources bin/bwopencode2 and the library. A terminal is needed for some cases, so they run in a
 # pseudo-terminal made with python3's pty module; no bwrap, no network, no
 # agent account. Needs bash and python3.
 # Run on any host:  tests/test-opentui-altscreen.sh
@@ -62,33 +63,51 @@ PY
     )"
 }
 
-# decide [ARG...]: what opentui_altscreen_prepare decides on a terminal.
-# Variables the caller sets before it (BWRAP_OPENTUI_ALTSCREEN) are exported.
-decide() {
-    on_tty 'source "$1"; shift; opentui_altscreen_prepare "$@"; echo "[${OPENTUI_ALTSCREEN}]"' "${LIB}" "$@"
+# prepare: what opentui_altscreen_prepare decides on a terminal.  Variables
+# the caller sets before it (BWRAP_OPENTUI_ALTSCREEN) are exported.
+prepare() {
+    on_tty 'source "$1"; opentui_altscreen_prepare; echo "[${OPENTUI_ALTSCREEN}]"' "${LIB}"
     sed -n 's/^\[\(.\)\]$/\1/p' <<< "${OUT}"
 }
 
-# ── when the switch is made ─────────────────────────────────────────────
+# starts_tui [ARG...]: whether bwopencode2 treats these tool arguments as the
+# start of its TUI, after guard_tool_args has rewritten them (it adds
+# --standalone in front of a TUI and after run, so what it sees is not what the
+# user typed).  Prints TOOL_STARTS_TUI.
+starts_tui() {
+    bash -c 'source "$1"; set +o errexit; shift; TOOL_ARGS=("$@"); guard_tool_args; echo "${TOOL_STARTS_TUI}"' _ "${ROOT}/bin/bwopencode2" "$@"
+}
 
-check 'no arguments: the TUI starts, so switch' is "$(decide)" 1
-check 'flags with values: still the TUI' is "$(decide -s ses_abc --model x/y)" 1
-check 'a subcommand keeps the main screen' is "$(decide run 'say hi')" 0
-check 'a bare word (a project directory) keeps the main screen' is "$(decide /srv/proj)" 0
-check '--help prints text' is "$(decide --help)" 0
-check '-h prints text' is "$(decide -h)" 0
-check '--version prints text' is "$(decide --version)" 0
-check 'a flag that starts with h or v is still the TUI' is "$(decide --hostname x)" 1
-check 'BWRAP_OPENTUI_ALTSCREEN=0 turns it off' is "$(BWRAP_OPENTUI_ALTSCREEN=0 decide)" 0
-check 'BWRAP_OPENTUI_ALTSCREEN=1 leaves it on' is "$(BWRAP_OPENTUI_ALTSCREEN=1 decide)" 1
+# ── bwopencode2: which arguments start the TUI ──────────────────────────
 
-# stdout is not a terminal
+check 'no arguments: the TUI' is "$(starts_tui)" 1
+check 'flags with values: still the TUI' is "$(starts_tui -s ses_abc --prompt hi --log-level info)" 1
+check '--continue is the TUI' is "$(starts_tui --continue)" 1
+check 'a directory argument is the TUI' is "$(starts_tui /srv/proj)" 1
+check 'a prompt that reads --help is still the TUI' is "$(starts_tui --prompt --help)" 1
+check 'a subcommand is not' is "$(starts_tui run 'say hi')" 0
+check 'an option before the subcommand does not make it the TUI' is "$(starts_tui --log-level info run hello)" 0
+check 'a subcommand without --standalone is not' is "$(starts_tui auth login)" 0
+check '--help is not' is "$(starts_tui --help)" 0
+check '-h is not' is "$(starts_tui -h)" 0
+check '--version is not' is "$(starts_tui --version)" 0
+check '-v is not' is "$(starts_tui -v)" 0
+check '--version after other flags is not' is "$(starts_tui -s ses_abc --version)" 0
+check '--completions is not' is "$(starts_tui --completions bash)" 0
+check '--wizard is not' is "$(starts_tui --wizard)" 0
+check 'the wrapper adds --standalone, so --standalone alone is the TUI' is "$(starts_tui --standalone)" 1
+check '--standalone --version is not' is "$(starts_tui --standalone --version)" 0
+
+# ── what opentui_altscreen_prepare adds ─────────────────────────────────
+
+check 'on a terminal: switch' is "$(prepare)" 1
+check 'BWRAP_OPENTUI_ALTSCREEN=0 turns it off' is "$(BWRAP_OPENTUI_ALTSCREEN=0 prepare)" 0
+check 'BWRAP_OPENTUI_ALTSCREEN=1 leaves it on' is "$(BWRAP_OPENTUI_ALTSCREEN=1 prepare)" 1
+
 NOTTY="$(bash -c 'source "$1"; opentui_altscreen_prepare; echo "${OPENTUI_ALTSCREEN}"' _ "${LIB}" < /dev/null)"
 check 'stdin and stdout not a terminal: no switch' is "${NOTTY}" 0
-NOTTY_OUT="$(
-             on_tty 'source "$1"; opentui_altscreen_prepare > /dev/null; echo "[${OPENTUI_ALTSCREEN}]"' "${LIB}"
-                                                                                                                  sed -n 's/^\[\(.\)\]$/\1/p' <<< "${OUT}"
-)"
+on_tty 'source "$1"; opentui_altscreen_prepare > /dev/null; echo "[${OPENTUI_ALTSCREEN}]"' "${LIB}"
+NOTTY_OUT="$(sed -n 's/^\[\(.\)\]$/\1/p' <<< "${OUT}")"
 check 'stdout piped: no switch' is "${NOTTY_OUT}" 0
 
 # ── what launch_sandbox does ────────────────────────────────────────────

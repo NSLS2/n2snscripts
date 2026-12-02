@@ -981,9 +981,16 @@ ignore the queries.
 The wrappers switch to the alternate screen themselves, as the last step before
 the sandbox starts (after their own messages, which stay in the scrollback), so
 the queries land there and are cleared. This is done only when a TUI will
-start: stdin and stdout are a terminal, and no argument is a subcommand or a
-prompt (`bwopencode2` and `bwopencode2 -s ses_abc` switch; `bwopencode2 run ...`,
-`--help`, `--exec` and `--serve` do not).
+start and stdin and stdout are a terminal, because a command that prints text
+and exits would leave the shell on the alternate screen:
+
+- `bwopencode2` decides from its own argument guard, which already finds the
+  subcommand: it switches for no subcommand (`bwopencode2`, `bwopencode2 -s
+  ses_abc`, `bwopencode2 ~/proj`) and not for a subcommand (`run`, `auth`, ...),
+  for `--help`/`-h`, `--version`/`-v`, `--completions` or `--wizard` anywhere in
+  the arguments, `--exec` or `--serve`.
+- `bwopencode` switches only when it is given no arguments (and no `--exec`),
+  because it has no argument guard.
 
 Set `BWRAP_OPENTUI_ALTSCREEN=0` in the host environment to turn it off.
 Running inside tmux also avoids the printed queries.

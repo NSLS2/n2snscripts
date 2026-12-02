@@ -5052,7 +5052,7 @@ build_opentui_zellij_env() {
 }
 
 # ── OpenTUI capability probes ────────────────────────────────────
-# opentui_altscreen_prepare ARGS...  (OpenTUI tools only: bwopencode, bwopencode2)
+# opentui_altscreen_prepare  (OpenTUI tools only: bwopencode, bwopencode2)
 #   At startup OpenTUI sends the terminal a block of capability queries
 #   (CSI > 0 q, CSI ? 1016 $ p, OSC 99 ... and so on) and only then switches
 #   to the alternate screen, so the queries reach the main screen.  A terminal
@@ -5068,12 +5068,16 @@ build_opentui_zellij_env() {
 #   as its last step before the exec, after its own messages, which belong on
 #   the main screen.
 #
-#   Only when a TUI will start: both ends are a terminal and ARGS holds no
-#   subcommand or prompt (the TUI is the default command, and a subcommand
-#   such as `run` prints text that should stay in the scrollback).  The
-#   caller does not call this for --exec or --serve.  If the tool fails
-#   before it draws anything, its error is on the alternate screen and shows
-#   in the terminal until it is left.
+#   The caller decides that the tool will start its TUI, and does not call
+#   this for --exec, --serve, a subcommand or text output (--help, --version):
+#   those never run OpenTUI's exit, so the shell would be left on the
+#   alternate screen.  This function adds the checks the caller cannot make:
+#   both ends are a terminal, and the host has not turned it off.
+#
+#   The same happens if the tool exits before it draws anything (a bad
+#   option, a broken install): nothing is left running to switch back, so its
+#   error is on the alternate screen and the shell stays there until
+#   `tput rmcup`.  See docs/bw-wrappers.md.
 #
 #   BWRAP_OPENTUI_ALTSCREEN   0: do not switch.  Anything else: switch.
 OPENTUI_ALTSCREEN=0
@@ -5081,11 +5085,6 @@ opentui_altscreen_prepare() {
     OPENTUI_ALTSCREEN=0
     [[ "${BWRAP_OPENTUI_ALTSCREEN-1}" != 0 ]] || return 0
     [[ -t 0 && -t 1 ]] || return 0
-    case "${1-}" in
-        -h | --help | -v | -V | --version) return 0 ;;
-        '' | -*) ;;
-        *) return 0 ;;
-    esac
     OPENTUI_ALTSCREEN=1
 }
 
