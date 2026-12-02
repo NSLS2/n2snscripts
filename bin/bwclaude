@@ -41,7 +41,7 @@
 #   - npm cache: read-write
 #   - System and user binaries: read-only
 #   - SSH binaries: masked (ssh, scp, sftp, ssh-agent, etc.)
-#   - Network tools: masked (telnet, nc/ncat, socat, rsync, rsh)
+#   - Network tools: masked (telnet, nc/ncat, rsync, rsh)
 #   - Kerberos tools: masked (kinit, klist, kdestroy, kswitch)
 #   - Control system tools: masked (caget, caput, camonitor, pvget, pvput, caproto-*)
 #   - Privilege escalation: masked (sudo, su, pkexec)
@@ -496,9 +496,9 @@ build_managed_claude_paths() {
             "${CLAUDE_MANAGED_DIR}/managed-settings.json" \
             "${CLAUDE_MANAGED_DIR}/managed-settings.json"
 
-        # The managed settings turn on Claude Code's own sandbox and refuse to
-        # start without it (sandbox.failIfUnavailable), which needs bubblewrap
-        # and socat.  socat is masked in this sandbox, and bwrap already
+        # The managed settings turn on Claude Code's own sandbox.  Inside this
+        # one it gives skill scripts no direct network route (only a proxy
+        # that allows no host) and a read-only uv cache, and bwrap already
         # confines the session, so a drop-in turns the inner sandbox off.
         # Claude Code merges managed-settings.d/*.json after the managed file,
         # so every other managed key stays in force.
