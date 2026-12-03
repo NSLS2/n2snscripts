@@ -359,7 +359,7 @@ session_home() {
 
 usage() {
     cat << EOF
-Usage: ${PROGRAM_NAME} [agent]
+Usage: ${PROGRAM_NAME} [-c | --continue] [agent]
 
 Start a beamline coding agent in its sandbox. It may write only in your agent
 directory, and reaches the AI gateway and the read-only NSLS-II APIs with the
@@ -369,11 +369,25 @@ to this beamline's profile collection repository on GitHub.
 Agents (${DEFAULT_AGENT} when none is named):
 $(printf '  %s\n' "${!AGENT_WRAPPERS[@]}" | sort)
 
+-c, --continue  Open the last conversation instead of a new one.
+
 No other options are accepted.
 EOF
 }
 
 main() {
+    # The one option bla knows, taken out wherever it is. It is turned into the
+    # agent's own fixed --continue here; nothing the caller types is passed on.
+    local -a args=() tool_args=()
+    local arg
+    for arg in "$@"; do
+        case "${arg}" in
+            -c | --continue) tool_args=(--continue) ;;
+            *) args+=("${arg}") ;;
+        esac
+    done
+    set -- ${args[@]+"${args[@]}"}
+
     # Before anything else, so asking what this is needs no sudo rule and
     # creates nothing.
     case "${1:-}" in
@@ -401,7 +415,7 @@ main() {
         ensure_agent_dir "${HOME}" "$(id -un)"
         check_profile_collection "${HOME}"
         share_profile_collection "${HOME}" "$(id -un)"
-        exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" "${agent}"
+        exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" ${tool_args[@]+"${tool_args[@]}"} "${agent}"
     fi
 
     # The bw* launchers run this too; running it before the audit line keeps a
@@ -496,7 +510,7 @@ main() {
         say_push_token_state "${GITHUB_PUSH_TOKEN}"
     fi
 
-    exec "${SCRIPT_DIR}/${wrapper}" "${mounts[@]}"
+    exec "${SCRIPT_DIR}/${wrapper}" "${mounts[@]}" ${tool_args[@]+"${tool_args[@]}"}
 }
 
 # Run only when executed, so the tests can source this file for its functions.

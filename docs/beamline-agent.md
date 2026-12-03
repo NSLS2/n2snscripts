@@ -4,17 +4,21 @@ Starts a beamline coding agent as the agent service account, so beamline staff
 do not run the `bw*` wrappers as that account themselves. The command is `bla`:
 
 ```bash
-bla            # the default agent, opencode
-bla opencode2  # a named one
+bla                # the default agent, opencode
+bla opencode2      # a named one
+bla --continue     # open the last conversation instead of a new one (-c)
 ```
 
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
 account.
 
 beamline-agent, not the caller, decides what the agent can reach. Only the
-agent name is taken from the command line, from a fixed list, and no option is
-passed through — so a caller cannot widen the sandbox with `--exec`,
-`--rw-path`, `--ro-path` or `--n2c-token`.
+agent name is taken from the command line, from a fixed list, and the one
+option is `-c` or `--continue`. It is not passed through: `bla` recognises
+exactly that word and gives the agent its own fixed `--continue`, so a caller
+cannot widen the sandbox with `--exec`, `--rw-path`, `--ro-path` or
+`--n2c-token`. The `sudo` rule names the command with no arguments, which
+allows any, so the option needs no change to it.
 
 ## Agents
 
@@ -150,8 +154,13 @@ adds them is only read by a login shell.
   session never reads a half-written file. The guard also keeps its
   daily backups, three compressed copies, in the same home.
 
-  `bla` passes no options, so an earlier conversation is chosen inside the
-  agent; `--continue` is not available.
+  `bla --continue` opens the agent's last conversation, which the agent
+  chooses, in the agent directory `bla` always starts it in. Without it the
+  agent starts a new one, and earlier ones are chosen inside the agent. With no earlier conversation OpenCode 2.4.4
+  shows a short "Expected a string starting with "ses"" message and then
+  starts a new one, so it is safe to use every time. `opencode` and `claude`
+  take the same flag; their history is kept in the same home, which was not
+  checked.
 - **`XDG_CACHE_HOME`.** `/run/nsls2/agent/home/<caller>/cache`, shared across
   that caller's sessions, so the ~11 MB the agent downloads on a cold start is
   not fetched again each time. It holds nothing personal, unlike the session
@@ -170,7 +179,8 @@ The `bwopencode*` wrappers keep the TUI's terminal capability queries off the
 workstation's screen, which would otherwise show them as a line of boxed `ESC`
 glyphs and text such as `?1016$p` before the TUI starts (RHEL 8 terminals). See
 "Terminal capability queries" in [bw-wrappers.md](bw-wrappers.md). `bla` needs
-nothing of its own: it starts the wrapper with no arguments.
+nothing of its own: it starts the wrapper with no arguments, or only
+`--continue`.
 
 ## Audit
 

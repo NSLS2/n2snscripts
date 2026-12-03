@@ -241,6 +241,18 @@ write_git_config "${T}/rehome" alice "${TOKEN}" "${T}/profile" "${T}/agent"
 check 'the git config is rewritten' contains "$(< "${T}/rehome/.gitconfig")" 'caller = "alice"'
 check '... and no temporary file is left' is "$(find "${T}/rehome" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ')" '.gitconfig .npmrc '
 
+# ── options ─────────────────────────────────────────────────────────────
+
+# Run as a command, not sourced: the checks on the arguments come before
+# anything is created or sudo is asked for.
+BLA="${ROOT}/bin/bla"
+check '--continue is in the usage' contains "$("${BLA}" --help)" '[-c | --continue]'
+check '-c next to --help still prints the usage' contains "$("${BLA}" -c --help)" 'Usage:'
+check '-c is not an agent name' contains "$("${BLA}" -c nosuchagent 2>&1)" "unknown agent 'nosuchagent'"
+check '--continue after the agent name is not a stray argument' \
+    contains "$("${BLA}" nosuchagent --continue 2>&1)" "unknown agent 'nosuchagent'"
+check 'any other option is refused' contains "$("${BLA}" opencode2 --rw-path /etc 2>&1)" 'no options are accepted'
+
 # ── mount option ────────────────────────────────────────────────────────
 
 check 'a writable profile collection is mounted read-write' \
