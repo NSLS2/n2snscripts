@@ -348,6 +348,18 @@ run BWOPENCHAMBER_DIR="${T}/missing" --
 check 'a missing install is refused' rc_is 1
 check '... with a message' contains "${ERR}" 'OpenChamber is not installed'
 
+# ── the pixi home ────────────────────────────────────────────────────────
+# The host runs the tools in ~/.pixi/bin, so the sandbox must not write there.
+
+mkdir -p "${T}/home/.pixi/bin" "${T}/pixi-other"
+run --
+check 'the pixi home is mounted read-only' contains "${OUT}" "--ro-bind ${T}/home/.pixi ${T}/home/.pixi"
+check '... and not read-write' lacks "${OUT}" "--bind ${T}/home/.pixi "
+run PIXI_HOME="${T}/pixi-other" --
+check 'a PIXI_HOME elsewhere is mounted read-only' contains "${OUT}" "--ro-bind ${T}/pixi-other ${T}/pixi-other"
+check '... and not read-write' lacks "${OUT}" "--bind ${T}/pixi-other "
+check '... and the default ~/.pixi is not mounted' lacks "${OUT}" "${T}/home/.pixi ${T}/home/.pixi"
+
 # ── --ssh-config and --help ──────────────────────────────────────────────
 
 run -- --ssh-config

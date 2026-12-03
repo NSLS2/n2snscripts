@@ -847,7 +847,7 @@ them, and they cannot protect themselves from it. A dynamic loader variable
 (`LD_PRELOAD`, `LD_LIBRARY_PATH`) or a shell start-up variable (`BASH_ENV`,
 `ENV`) takes effect in the launcher's own `bash` before its first line runs, as
 it does for your shell and every command you type. So do not point any of them
-into a directory the sandbox can write to (`~/Projects`, `~/.pixi`, `~/.npm`, a
+into a directory the sandbox can write to (`~/Projects`, `~/.npm`, a
 project environment): a file placed there would run on the host. What the
 launchers start themselves is kept apart: the sandbox and its network helper
 start under `env -i`, the `--serve-open` helper and browser with a minimal
@@ -855,6 +855,22 @@ environment, and `bwopenchamber`'s Node version probe in a sandbox of its own
 with an empty environment and only the system and Node directories. Re-running the launcher under `env -i` would
 not help, as it needs variables from your shell (`DISPLAY`, the `BWOPENCODE2_*`
 options, `GH_TOKEN_*`).
+
+## The pixi home is read-only
+
+The host runs the tools that `pixi global install` puts in `~/.pixi/bin`
+(`pixi` itself, `zellij`, `nvim`, `ruff` and others) outside the sandbox, so a
+file replaced there from inside a session would run on the host. The launchers
+mount `$PIXI_HOME` (default `~/.pixi`) **read-only**. A session still runs
+`pixi install`, `pixi run`, `pixi add` and `pixi exec`, which write to the
+project's own `.pixi` directory and the cache, not to the pixi home. Only
+`pixi global ...` and `pixi self-update` fail there (read-only file system); run
+them on the host. When `PIXI_HOME` names another directory, only that directory
+is mounted and the default `~/.pixi` is not in the sandbox at all.
+
+This closes the pixi home only. The working directory is read-write by design,
+and so is everything in it that the host runs later (git hooks, pixi tasks,
+`.envrc`).
 
 ## Credentials and secrets handling
 
@@ -1462,8 +1478,8 @@ bwopencode2 --serve-open [--serve-port N]
   system. Without one of the five, the link is printed to open by hand.
 - **Where the browser may come from.** The browser starts on the host, outside
   the sandbox, so it is **never looked up on `PATH`**: that can include a
-  directory the sandbox can write to (an activated project environment,
-  `~/.pixi`), and a `chromium` planted there would run outside the sandbox.
+  directory the sandbox can write to (an activated project environment), and a
+  `chromium` planted there would run outside the sandbox.
   The names above are looked up in `/usr/bin`,
   `/usr/local/bin` and `/snap/bin`, in that order. A program is used only if
   it is owned by root and not writable by group or others, and so are the file
@@ -1584,8 +1600,10 @@ library is a follow-up.
   path: `BWOPENCHAMBER_NODE=$(pixi exec -s nodejs=24 -- sh -c 'command -v node')`.
   To read a candidate's version the launcher runs `node --version`, but never on
   the host: the `node` on `PATH` can be in a directory the sandbox can write to
-  (`~/.pixi/bin`), so the probe runs in a sandbox of its own with no network, an
-  empty environment and, read-only, only the system directories (`/usr`, `/bin`,
+  (an activated project environment, or `~/.pixi/bin` if a launcher from before
+  the pixi home became read-only wrote there), so the probe runs in a sandbox of
+  its own with no network, an empty environment and, read-only, only the system
+  directories (`/usr`, `/bin`,
   `/sbin`, `/lib`, `/lib64`, `/etc`), the candidate's own directory (and that of
   the file it resolves to) and its environment's `lib` directory. It cannot see
   the home directory, `/run` or `/tmp`, so none of your credentials, tokens or

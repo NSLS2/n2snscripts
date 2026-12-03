@@ -4732,10 +4732,14 @@ build_git_mounts() {
     done
 }
 
-# ── Pixi cache (read-write) + config (read-only) ────────────────
+# ── Pixi home + config (read-only) ──────────────────────────────
+# Read-only: the host runs the tools in $PIXI_HOME/bin (pixi global installs)
+# outside the sandbox, so a program replaced there would escape it.  Project
+# work (pixi install/run/add/exec) writes to the project's .pixi and the cache
+# directory, not here; only pixi global and pixi self-update need the host.
 build_pixi_mounts() {
     if [[ -d "${PIXI_HOME_DIR}" ]]; then
-        BWRAP_ARGS+=(--bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
     fi
 
     # Pixi checks multiple config locations; bind any that exist.
@@ -5871,7 +5875,7 @@ resolve_env_bin() {
 #   Echo the absolute path of the bwrap binary to run.
 #
 #   bwrap is NOT looked up on PATH: the sandbox mounts directories a user can
-#   write to (for example ~/.pixi), so a "bwrap" earlier on PATH could replace
+#   write to (for example ~/.npm), so a "bwrap" earlier on PATH could replace
 #   the sandbox itself on the next launch.  Instead:
 #     1. /opt/nsls2/bin/bwrap, an optional administrator-managed build, if it
 #        exists;
