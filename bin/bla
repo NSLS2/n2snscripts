@@ -56,7 +56,7 @@ readonly AGENT_CREDS_DIR=/run/nsls2/agent/creds
 # move is fixed by a baseline run rather than a release of this script. The
 # constant is only the fallback for a host the role has not reached yet.
 readonly AIFAPIM_HOST_PATH=/etc/nsls2/agent/aifapim/host
-readonly AIFAPIM_GATEWAY_HOST=aifapim.nsls2.bnl.gov # gitleaks:allow
+readonly AIFAPIM_GATEWAY_HOST=aigw.nsls2.bnl.gov # gitleaks:allow
 readonly ACCOUNT_CHECK=/opt/nsls2/libexec/agent-account-check
 
 # $HOME for the agent account. The bw* launchers create their authoring
@@ -430,6 +430,9 @@ main() {
     fi
     export AIFAPIM_HOST="${gateway}"
     export AIFAPIM_API_KEY="${key}"
+    # bwclaude signs in with a mounted aifapim token alone, and the gateway
+    # refuses the app-only token of this account on that route: use the key.
+    export N2C_GATEWAY=off
     # The gateway wants an Entra token as well as the key. The path, not the
     # token: the file is mounted by --n2c-token and the wrapper's plugin reads
     # it, so a token minted mid-session is picked up without a restart.

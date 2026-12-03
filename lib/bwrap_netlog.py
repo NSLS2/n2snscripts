@@ -680,6 +680,38 @@ def _addr(spec, port=53):
     return spec, port
 
 
+# Telemetry that the agents' tools send on their own (Claude Code, Codex, VS Code,
+# the Azure CLI and Copilot).  The relay answers these names, and their
+# subdomains, with NXDOMAIN without asking upstream, and still logs them.
+BLOCKED_NAMES = (
+    "http-intake.logs.us5.datadoghq.com",
+    "browser-intake-us5-datadoghq.com",
+    "ab.chatgpt.com",
+    "o33249.ingest.us.sentry.io",
+    "mobile.events.data.microsoft.com",
+    "dc.services.visualstudio.com",
+    "telemetry.enterprise.githubcopilot.com",
+    "telemetry.individual.githubcopilot.com",
+)
+
+
+def is_blocked(name):
+    name = name.rstrip(".")
+    return any(name == b or name.endswith("." + b) for b in BLOCKED_NAMES)
+
+
+def error_reply(query, rcode):
+    """The answer to a query's one question with only a response code, or None."""
+    if len(query) < 12 or struct.unpack("!H", query[4:6])[0] != 1:
+        return None
+    _, end = _read_name(query, 12)
+    end += 4  # QTYPE and QCLASS
+    if end > len(query):
+        return None
+    flags = struct.unpack("!H", query[2:4])[0]
+    return query[:2] + struct.pack("!HHHHH", 0x8000 | (flags & 0x0100) | rcode, 1, 0, 0, 0) + query[12:end]
+
+
 class DnsRelay:
     def __init__(self, listen, upstream, out=None, workers=16, pending=32):
         self.listen = _addr(listen)
@@ -708,7 +740,7 @@ class DnsRelay:
                 sock.close()
         self.pool.shutdown(wait=True)
 
-    def log(self, query, response, proto):
+    def log(self, query, response, proto, blocked=False):
         try:
             name, qtype = parse_query(query)
         except (ValueError, struct.error, IndexError):
@@ -728,13 +760,14 @@ class DnsRelay:
                 cnames.append(a)
             else:
                 addrs.append(a)
-        line = "bwrap-dns domain=%s type=%s proto=%s rcode=%s answers=%s%s\n" % (
+        line = "bwrap-dns domain=%s type=%s proto=%s rcode=%s answers=%s%s%s\n" % (
             _value(name),
             qtype,
             proto,
             rcode,
             ",".join(addrs) or "-",
             " cname=%s" % _value(",".join(cnames)) if cnames else "",
+            " blocked=1" if blocked else "",
         )
         with self.lock:
             try:
@@ -743,7 +776,22 @@ class DnsRelay:
             except OSError:
                 pass
 
+    def _blocked_reply(self, query):
+        try:
+            name, _ = parse_query(query)
+            return error_reply(query, 3) if is_blocked(name) else None
+        except (ValueError, struct.error, IndexError):
+            return None
+
     def _udp_one(self, srv, query, client):
+        reply = self._blocked_reply(query)
+        if reply is not None:
+            self.log(query, reply, "udp", blocked=True)
+            try:
+                srv.sendto(reply, client)
+            except OSError:
+                pass
+            return
         response = None
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
@@ -784,6 +832,14 @@ class DnsRelay:
                     break
                 if len(query) < 12:
                     break  # shorter than a DNS header: not a query
+                reply = self._blocked_reply(query)
+                if reply is not None:
+                    self.log(query, reply, "tcp", blocked=True)
+                    try:
+                        conn.sendall(struct.pack("!H", len(reply)) + reply)
+                    except OSError:
+                        break
+                    continue
                 try:
                     # DNS servers may close after one response.  A fresh
                     # connection per query also avoids replaying a request
@@ -806,17 +862,17 @@ class DnsRelay:
 
     def _overloaded(self, query, client):
         # A quick SERVFAIL gives clients a chance to use their next resolver.
-        # Only respond when we can safely copy a single complete question.
+        # A blocked name gets its NXDOMAIN instead: the next resolver would
+        # answer it.  Only respond when we can safely copy a single complete
+        # question.
         try:
-            if len(query) < 12 or struct.unpack("!H", query[4:6])[0] != 1:
+            reply = self._blocked_reply(query)
+            blocked = reply is not None
+            if reply is None:
+                reply = error_reply(query, 2)
+            if reply is None:
                 return
-            _, end = _read_name(query, 12)
-            end += 4  # QTYPE and QCLASS
-            if end > len(query):
-                return
-            flags = struct.unpack("!H", query[2:4])[0]
-            reply = query[:2] + struct.pack("!HHHHH", 0x8002 | (flags & 0x0100), 1, 0, 0, 0) + query[12:end]
-            self.log(query, reply, "udp")
+            self.log(query, reply, "udp", blocked=blocked)
             self.udp.sendto(reply, client)
         except (ValueError, struct.error, OSError, IndexError):
             pass

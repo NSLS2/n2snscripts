@@ -60,7 +60,7 @@
 #                   Off by default.  The refresh token is never mounted.
 #   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated to
 #                   accumulate multiple paths.  Dangerous paths are blocked:
-#                   $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws, ~/.kube,
+#                   $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube,
 #                   ~/.docker, ~/.netrc, ~/.pypirc, ~/.rattler, ~/.yarnrc,
 #                   ~/.yarnrc.yml, ~/.yarn, ~/.config/gh,
 #                   $XDG_DATA_HOME/uv/credentials, /root, /etc/shadow,
@@ -266,7 +266,7 @@ Wrapper options (consumed before copilot sees the command line):
   --ro-path PATH  Mount PATH (file or directory) read-only into the sandbox.
                   May be repeated to accumulate multiple extra paths.
                   Blocked: $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws,
-                  ~/.kube, ~/.docker, ~/.netrc, ~/.pypirc, ~/.rattler,
+                  ~/.azure, ~/.kube, ~/.docker, ~/.netrc, ~/.pypirc, ~/.rattler,
                   ~/.yarnrc, ~/.yarnrc.yml, ~/.yarn, ~/.config/gh,
                   $XDG_DATA_HOME/uv/credentials, /root, /etc/shadow,
                   /etc/sudoers{,.d}.
@@ -500,6 +500,18 @@ build_copilot_env() {
     if [[ "${FORWARD_GH_TOKENS}" -eq 1 ]]; then
         forward_env_by_prefix GH_TOKEN_
     fi
+
+    add_copilot_telemetry_flag
+}
+
+# Copilot CLI has no setting or variable for its client telemetry (COPILOT_OFFLINE
+# needs your own model provider), only this option, which is not saved.  It goes
+# right after the binary, so a "--" cannot come before it; --exec of another
+# command is left alone.
+add_copilot_telemetry_flag() {
+    if [[ "${_TOOL_CMD[0]:-}" == copilot || "${_TOOL_CMD[0]:-}" == */copilot ]]; then
+        _TOOL_CMD=("${_TOOL_CMD[0]}" --disable-client-telemetry "${_TOOL_CMD[@]:1}")
+    fi
 }
 
 # ═══════════════════════════════════════════════════════════════════
@@ -591,4 +603,7 @@ main() {
     fi
 }
 
-main "$@"
+# Run only when executed, so the tests can source this file for its functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

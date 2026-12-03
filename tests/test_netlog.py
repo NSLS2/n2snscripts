@@ -531,6 +531,7 @@ class DnsRelayTest(unittest.TestCase):
         self.up_tcp.listen()
         self.up_tcp.settimeout(0.2)
         self.up_tcp_answers = True
+        self.up_queries = 0
         self.up_udp_thread = threading.Thread(target=self._serve_udp)
         self.up_tcp_thread = threading.Thread(target=self._serve_tcp)
         self.up_udp_thread.start()
@@ -559,6 +560,7 @@ class DnsRelayTest(unittest.TestCase):
         while not self.stop.is_set():
             try:
                 q, a = self.up_udp.recvfrom(4096)
+                self.up_queries += 1
                 self.up_udp.sendto(answer(q), a)
             except socket.timeout:
                 continue
@@ -600,6 +602,41 @@ class DnsRelayTest(unittest.TestCase):
             self.wait_lines(1),
             ["bwrap-dns domain=www.example.org type=A proto=udp rcode=NOERROR answers=192.0.2.10 cname=example.org"],
         )
+
+    def test_blocked_names_get_nxdomain_without_asking_upstream(self):
+        for name in ("ab.chatgpt.com", "AB.chatgpt.com.", "x.y.ab.chatgpt.com", "dc.services.visualstudio.com"):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+                c.settimeout(3)
+                c.sendto(query(name), self.addr)
+                reply = c.recv(4096)
+            self.assertEqual(netlog.parse_answers(reply), ("NXDOMAIN", []), name)
+            self.assertEqual(reply[:2], query(name)[:2], "the answer carries the query id")
+        self.assertEqual(self.up_queries, 0)
+        lines = self.wait_lines(4)
+        self.assertEqual(len(lines), 4)
+        self.assertTrue(all(line.endswith("rcode=NXDOMAIN answers=- blocked=1") for line in lines), lines)
+
+    def test_names_that_only_end_like_a_blocked_one_are_not_blocked(self):
+        for name in ("chatgpt.com", "notab.chatgpt.com", "ab.chatgpt.com.example.org"):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+                c.settimeout(3)
+                c.sendto(query(name), self.addr)
+                self.assertEqual(netlog.parse_answers(c.recv(4096))[0], "NOERROR", name)
+        self.assertEqual(self.up_queries, 3)
+        self.assertNotIn("blocked", self.wait_lines(3)[0])
+
+    def test_blocked_name_over_tcp(self):
+        with socket.create_connection(self.addr, timeout=3) as c:
+            c.settimeout(3)
+            for name in ("o33249.ingest.us.sentry.io", "www.example.org"):
+                q = query(name)
+                c.sendall(struct.pack("!H", len(q)) + q)
+                n = struct.unpack("!H", c.recv(2))[0]
+                rcode = netlog.parse_answers(c.recv(n))[0]
+                self.assertEqual(rcode, "NXDOMAIN" if "sentry" in name else "NOERROR")
+        lines = self.wait_lines(2)
+        self.assertTrue(lines[0].endswith("proto=tcp rcode=NXDOMAIN answers=- blocked=1"), lines)
+        self.assertNotIn("blocked", lines[1])
 
     def test_tcp(self):
         with socket.create_connection(self.addr, timeout=3) as c:
@@ -690,6 +727,26 @@ class DnsRelayTest(unittest.TestCase):
                 c.settimeout(3)
                 c.sendto(query("www.example.org"), relay.udp.getsockname())
                 self.assertEqual(netlog.parse_answers(c.recv(4096))[0], "SERVFAIL")
+        finally:
+            gate.set()
+            relay.close()
+            serve_thread.join(timeout=3)
+
+    def test_overload_answers_a_blocked_name_with_nxdomain(self):
+        # SERVFAIL would send the client to the next resolver, which answers it.
+        gate = threading.Event()
+        out = io.StringIO()
+        relay = netlog.DnsRelay("127.0.0.1:0", "%s:%d" % self.relay.upstream, out, workers=1, pending=0)
+        relay.bind()
+        serve_thread = threading.Thread(target=relay.serve)
+        serve_thread.start()
+        try:
+            self.assertTrue(relay._submit(gate.wait, 2))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as c:
+                c.settimeout(3)
+                c.sendto(query("ab.chatgpt.com"), relay.udp.getsockname())
+                self.assertEqual(netlog.parse_answers(c.recv(4096))[0], "NXDOMAIN")
+            self.assertTrue(out.getvalue().strip().endswith("rcode=NXDOMAIN answers=- blocked=1"), out.getvalue())
         finally:
             gate.set()
             relay.close()

@@ -148,7 +148,9 @@ NSLS2 N2C Entra app on the host and keeps a short-lived access token per
 NSLS-II API in `/run/user/<uid>/nsls2/creds/<name>/token`, for example
 `observability`, `docs` and `epics`. Skills read those files.
 
-- **Nothing is mounted by default.** `--n2c-token NAME` mounts
+- **Nothing is mounted by default**, except that `bwclaude` and `bwcodex` add
+  the `aifapim` token when its file exists (see [`bwclaude`](#bwclaude);
+  `N2C_GATEWAY=off` stops that). `--n2c-token NAME` mounts
   `creds/NAME/token` read-only at the same path; repeat it for several tokens.
   `--n2c-token all` mounts every token in the directory that you can enter.
   `all` together with names means all.
@@ -236,7 +238,7 @@ as the token named `aifapim`, so it is mounted like any other:
 
 ```bash
 export N2SN_CREDS_DIR=/run/nsls2/agent/creds
-export AIFAPIM_HOST=aifapim.nsls2.bnl.gov  # gitleaks:allow (a public host name)
+export AIFAPIM_HOST=aigw.nsls2.bnl.gov  # gitleaks:allow (a public host name)
 export AIFAPIM_TOKEN_FILE=/run/nsls2/agent/creds/aifapim/token
 bwopencode2 --n2c-token aifapim --n2c-token observability
 ```
@@ -247,6 +249,12 @@ not the token. The `aifapim-entra` OpenCode 2 plugin (NSLS2/n2snskills,
 minutes, and does nothing unless both `AIFAPIM_HOST` and `AIFAPIM_TOKEN_FILE`
 are set. `bwopencode` does not forward the variable: OpenCode 1 does not load
 the plugin.
+
+`bwclaude` and `bwcodex` use a mounted `aifapim` token alone, with no key, and
+the gateway refuses an app-only token on that route. `bla` therefore sets
+`N2C_GATEWAY=off`, so a beamline agent keeps using its key; the token stays
+mounted for the plugin and for skills. Do the same for any other service
+account that starts them.
 
 ## Sandbox context
 
@@ -479,7 +487,7 @@ change them, and they are the data needed for a later egress allowlist.
 | Record | Content |
 | --- | --- |
 | start | `event=start session=ID launcher=... user=NAME uid=... pid=... backend=... flows=logged\|unavailable pasta=VERSION publish=ADDR:PORTS host_ports=... dir=...` |
-| dns | `session=ID user=NAME dns domain=github.com type=A proto=udp rcode=NOERROR answers=140.82.112.21`, plus `cname=...` when the answer went through aliases |
+| dns | `session=ID user=NAME dns domain=github.com type=A proto=udp rcode=NOERROR answers=140.82.112.21`, plus `cname=...` when the answer went through aliases, and `blocked=1` when the relay refused the name (see below) |
 | open | `session=ID user=NAME flow=7 open proto=tcp dir=out src=ADDR:PORT dst=140.82.112.21:443 domain=github.com t=21.359` |
 | close | `session=ID user=NAME flow=7 close proto=tcp dir=out dst=140.82.112.21:443 domain=github.com t=33.770 secs=12.411` |
 | fail | `session=ID user=NAME flow=9 fail ...`: a connection that never became active (refused, unreachable) |
@@ -606,6 +614,36 @@ records.
 - Both need Python 3.6 or later, standard library only (RHEL 8's
   `/usr/libexec/platform-python`, else `python3`). Without it pasta's lines go
   to the log unfiltered, and DNS goes straight to `169.254.1.1`.
+
+### Telemetry is switched off and its names are blocked
+
+The agents' tools send telemetry of their own, and the launchers stop it in two
+layers. The first is the environment: every `bw*` launcher sets `DO_NOT_TRACK=1`,
+`GH_TELEMETRY=false` (GitHub CLI) and `AZURE_CORE_COLLECT_TELEMETRY=false`
+inside the sandbox, which does not read `/etc/profile.d`. The host cannot turn
+them back on: `--setenv` beats anything passed through. They also set
+`OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`, which is not an
+opt-out: Codex sends delta metrics without it, and the collector for the agents'
+own telemetry (`compliance` role) takes cumulative ones only. `bwclaude` and
+`bwcopilot` add their own (below).
+
+The second layer is the DNS relay. It answers these names, and their
+subdomains, with `NXDOMAIN` without asking upstream, so a tool that ignores its
+opt-out still sends nothing. The list is `BLOCKED_NAMES` in
+`lib/bwrap_netlog.py`:
+
+| Name | What sends to it |
+| --- | --- |
+| `http-intake.logs.us5.datadoghq.com`, `browser-intake-us5-datadoghq.com` | Claude Code metrics and error reports |
+| `ab.chatgpt.com`, `o33249.ingest.us.sentry.io` | Codex metrics (Statsig) and `/feedback` uploads |
+| `mobile.events.data.microsoft.com` | the VS Code extension that Claude Code installs |
+| `dc.services.visualstudio.com` | the Azure CLI (Application Insights) |
+| `telemetry.enterprise.githubcopilot.com`, `telemetry.individual.githubcopilot.com` | Copilot CLI |
+
+A blocked lookup is still logged, with `rcode=NXDOMAIN answers=- blocked=1`, so
+the log shows which tools try. Limits: only lookups through the relay are
+blocked, so a tool that connects to a fixed address, or uses DNS over HTTPS,
+gets past it, and `--share-net` sessions have no relay.
 
 ### Reading the network log
 
@@ -1033,6 +1071,10 @@ tput rmcup
 ## `bwopencode`
 
 Launches [opencode](https://opencode.ai) inside a bubblewrap sandbox.
+
+**OpenCode 1 is no longer supported.** Use [`bwopencode2`](#bwopencode2), which
+signs you in with your BNL account and needs no key. `AIFAPIM_API_KEY`, which
+this wrapper forwards, is a deprecated personal key.
 
 ```text
 bwopencode [bwopencode-options] [opencode arguments...]
@@ -1825,8 +1867,67 @@ Launches the [Claude CLI](https://docs.claude.com/en/docs/claude-code/overview) 
 bwclaude [bwclaude-options] [claude arguments...]
 ```
 
-Routes through the NSLS-II Hermes (AIFAPIM) gateway in Azure AI Foundry
-mode. The wrapper forces `CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
+Routes through the NSLS-II AI gateway (AIFAPIM), with your own token or
+with a key.
+
+### With your own token (no key)
+
+```bash
+bwclaude
+```
+
+`n2c-token` keeps an access token for the gateway as the token named
+`aifapim` (see [N2C access tokens](#n2c-access-tokens)); it needs the gateway's
+user role (ask DSSI). `bwclaude` uses it with no option when its file exists.
+It adds `aifapim` to the tokens you ask for with `--n2c-token`, so
+`--n2c-token docs` mounts `docs` and `aifapim`. Without the file it adds
+nothing and says nothing, so someone without the role sees no warning.
+`--n2c-token aifapim` asks for it explicitly and warns when it is missing.
+When that token is mounted, `bwclaude`:
+
+- sets `ANTHROPIC_BASE_URL` to `https://${AIFAPIM_HOST}/anthropic`, with
+  `aigw.nsls2.bnl.gov` when `AIFAPIM_HOST` is not set, so `AIFAPIM_HOST` is
+  only for another gateway (for example `aigw-dev.nsls2.bnl.gov`);
+- does not use Foundry mode (a host `CLAUDE_CODE_USE_FOUNDRY` is unset in the
+  sandbox), and ignores `AIFAPIM_API_KEY`;
+- passes `--settings '{"apiKeyHelper":"cat <token file>"}'` to `claude`.
+  Claude Code runs the helper at the start, about every 5 minutes, after a 401
+  or 403 and when the token has expired, so it picks up the file that
+  `n2c-token` renews in place. It sends the result as `Authorization: Bearer`
+  and, because it treats it as a key, as `x-api-key`; the gateway ignores
+  the second.
+
+Only a token that `--n2c-token` mounted counts: a `--ro-path` that ends in
+`aifapim/token` does not switch the token mode on, because `--ro-path` mounts
+the resolved target of a symlink at its target.
+
+`--exec` of `claude` itself (`--exec /usr/local/bin/claude`, which a wrapper
+uses so that `bwclaude` does not run the wrapper it finds in `PATH`) gets the
+helper too; `--exec` of any other command does not.
+
+The helper is given with `--settings` for this session only. It is never
+written to `settings.json`, which stays an ephemeral copy (see below). Run
+`n2c-token status aifapim` on the host to check the token. Without the token,
+`bwclaude` uses the key as below.
+
+Set `N2C_GATEWAY=off` in the environment to use the key even when the token
+file exists: the token is then not used for the gateway (it is still mounted if
+you ask for it, for skills).
+
+Two limits of the automatic use. A token that has expired, because the
+`n2c-token` timer is not running, gets a `401` from the gateway: run
+`n2c-token refresh aifapim`, or set `N2C_GATEWAY=off`. And a credentials
+directory that holds an app-only token (a service account's, through
+`N2SN_CREDS_DIR`) is not suitable: the gateway refuses such a token on this
+route.
+
+### With a personal key (deprecated, advanced use)
+
+A personal AIFAPIM key is deprecated: sign in with `n2c-token` instead (see
+above). Keys for services and beamlines are not deprecated.
+
+Without the `aifapim` token, the wrapper uses Azure AI Foundry mode. It forces
+`CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
 
 - **`ANTHROPIC_FOUNDRY_BASE_URL`** — if not set, constructed as
   `https://${AIFAPIM_HOST}/anthropic`; override by exporting
@@ -1841,6 +1942,17 @@ mode. The wrapper forces `CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
 
 The legacy `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars are *not*
 honored in foundry mode and the wrapper no longer sets them.
+
+`bwclaude` also turns off Claude Code's own telemetry, whatever the host sets:
+`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `DISABLE_TELEMETRY`,
+`DISABLE_ERROR_REPORTING`, `DISABLE_FEEDBACK_COMMAND`,
+`CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY`, the plugin marketplace and IDE extension
+installs are all `1`. The managed settings of the `compliance` role say the
+same; this holds where that file is missing. `CLAUDE_CODE_ENABLE_TELEMETRY` is
+left alone: the managed settings turn on Claude Code's OpenTelemetry export to
+our own collector and win over a launcher's value, and where that file is
+missing the export stays off. `skipWebFetchPreflight`, which stops WebFetch sending host names to
+Anthropic, is a setting and not a variable, so only the managed file sets it.
 
 ### Claude Code's own sandbox
 
@@ -1914,6 +2026,12 @@ bwcopilot [bwcopilot-options] [copilot arguments...]
 On shared accounts, auth tokens are ephemeral. On a personal machine,
 run `bwcopilot --init-auth` once to persist tokens.
 
+`bwcopilot` starts `copilot` with `--disable-client-telemetry`, right after the
+binary (also for `--exec copilot`, not for other `--exec` commands). Copilot
+CLI has no setting or variable for this: the option is not saved in its
+configuration, and `COPILOT_OFFLINE` needs your own model provider. It does not
+stop GitHub's server-side collection.
+
 ### Shared skills
 
 When configured by the wrapper, `bwcopilot` automatically exposes the
@@ -1939,14 +2057,65 @@ a bubblewrap sandbox.
 bwcodex [bwcodex-options] [codex arguments...]
 ```
 
-Two approved auth paths (configured in `~/.codex/config.toml`):
+Three approved auth paths:
 
-- **Hermes (AIFAPIM) routing** — provider block points at
+- **Your own gateway token (no key)** — plain `bwcodex`, when the `aifapim`
+  token file exists; see below.
+- **AI gateway (AIFAPIM) routing with a personal key** (deprecated, advanced use;
+  configured in `~/.codex/config.toml`) — provider block points at
   `https://${AIFAPIM_HOST}/openai/v1` with `x-api-key` header; the
   wrapper plumbs `AIFAPIM_HOST` and `AIFAPIM_API_KEY` through.
 - **BNL ITD ChatGPT subscription** — `codex login` OAuth flow persists
   tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
   that file persist across sandbox invocations.
+
+`bwcodex` starts `codex` with `-c analytics.enabled=false`, right after the
+binary (also for `--exec codex`, not for other `--exec` commands). The `compliance` role
+sets the same key in `/etc/codex/config.toml`, but the requirements file has no
+analytics key, so a `config.toml` in your home would override it; a command-line
+override is the top layer.
+
+### Codex with your own token (no key)
+
+```bash
+bwcodex
+```
+
+`n2c-token` keeps an access token for the gateway as the token named `aifapim`
+(see [N2C access tokens](#n2c-access-tokens)); it needs the gateway's
+user role (ask DSSI). `bwcodex` uses it with no option when its file exists,
+and adds it to the tokens you ask for with `--n2c-token`, as `bwclaude` does
+(see above, including `N2C_GATEWAY=off` and the two limits). When that token is
+mounted, `bwcodex` passes
+Codex a provider and the choice of it on the command line, for this session
+only. Nothing is written to `config.toml`:
+
+- The provider is `nsls2-hermes-token`, with `base_url`
+  `https://${AIFAPIM_HOST}/openai/v1` (`aigw.nsls2.bnl.gov` when
+  `AIFAPIM_HOST` is not set) and `wire_api = "responses"`.
+- Its `auth` command is `cat` of the token file. Codex runs it at the start,
+  every 5 minutes and after an authentication retry, so it picks up the file
+  that `n2c-token` renews in place, and sends the result as
+  `Authorization: Bearer`.
+- It has no `env_key`: Codex does not allow an `auth` command together with
+  one, so the key provider of `config.toml` cannot be reused. The model still
+  comes from `config.toml`.
+- `~/.codex/auth.json` (a ChatGPT login) is not mounted in this mode, unless
+  you pass `--init-auth`. The session has no use for it, and Codex tries to
+  refresh a ChatGPT login even when the provider does not use it, so an expired
+  one would end the session with "your refresh token has expired".
+- `AIFAPIM_API_KEY` is not passed into the sandbox in this mode, and the
+  token is used even when the key is set (`N2C_GATEWAY=off` uses the key).
+  `--n2c-token all` also works. Without the token file (no gateway user role,
+  say) nothing is added and the key route is used; `--n2c-token aifapim` then
+  warns.
+
+The settings go right after the `codex` binary, so `--exec codex ...` gets them
+too (not any other `--exec` command), and a `--` among the arguments cannot
+come before them. Only a token that `--n2c-token` mounted counts, not a
+`--ro-path` that ends in `aifapim/token`. Codex's own inner sandbox is
+Landlock, which needs no extra tool, so unlike `bwclaude` nothing has to be
+switched off.
 
 The wrapper keeps `~/.codex/packages` in its ephemeral Codex home. When the
 daemon starts, Codex copies its package from the system CLI, which the wrapper
