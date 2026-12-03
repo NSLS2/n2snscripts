@@ -92,7 +92,7 @@ run() {
         -u OPENCODE_SERVER_PASSWORD -u OPENCODE_PASSWORD -u OPENCHAMBER_HOST \
         -u OPENCHAMBER_UI_PASSWORD -u OPENCHAMBER_RELAY_URL -u OPENCODE2_DB_GUARD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
-        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE -u PIXI_HOME \
+        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE -u PIXI_HOME -u NPM_CONFIG_CACHE \
         HOME="${T}/home" PATH="${NODE}:${PATH}" BWOPENCHAMBER_DIR="${T}/app" \
         BWOPENCHAMBER_NODE_DIRS="${T}/no-nodes" \
         HARNESS_OC2_BIN="${T}/oc2/opencode.exe" ${_env[@]+"${_env[@]}"} \
@@ -371,6 +371,27 @@ run PIXI_HOME="${T}/pixi-other" -- --rw-path "${T}/pixi-other"
 ro_line="$(grep -n -- "--ro-bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
 rw_line="$(grep -n -- "--bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
 check '--rw-path on the pixi home: the read-write mount comes last' [ "${rw_line:-0}" -gt "${ro_line:-0}" ]
+# ~ in --rw-path is expanded the way the extra-path mounts expand it.
+mkdir -p "${T}/home/.pixi-rw"
+# shellcheck disable=SC2088  # the launcher expands the tilde, not the shell
+run PIXI_HOME="${T}/home/.pixi-rw" -- --rw-path '~/.pixi-rw'
+ro_line="$(grep -n -- "--ro-bind ${T}/home/.pixi-rw " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+rw_line="$(grep -n -- "--bind ${T}/home/.pixi-rw " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '--rw-path ~/... on the pixi home is left alone too' [ "${rw_line:-0}" -gt "${ro_line:-0}" ]
+# ~/.pixi as a symlink into a read-write cache: the real path is covered as well.
+mv "${T}/home/.pixi" "${T}/home/.pixi-dir"
+ln -s "${T}/home/.npm/pixi" "${T}/home/.pixi"
+run --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+real_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlinked pixi home: the real path is read-only after the npm mount' [ "${real_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.pixi"
+mv "${T}/home/.pixi-dir" "${T}/home/.pixi"
+# The pin must not cover the binary masks, which come last (a PIXI_HOME of /usr is accepted).
+run PIXI_HOME=/usr --
+pin_line="$(grep -n -- '--ro-bind /usr /usr ' <<< "${OUT}" | tail -1 | cut -d: -f1)"
+mask_line="$(grep -n -- '--ro-bind /dev/null /usr/bin/ssh ' <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'the binary masks come after the pixi home mount' [ "${mask_line:-0}" -gt "${pin_line:-0}" ]
 
 # ── --ssh-config and --help ──────────────────────────────────────────────
 

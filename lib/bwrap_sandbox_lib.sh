@@ -2122,6 +2122,8 @@ _MASKED_BINS=(
     nsenter unshare chroot
 )
 build_binary_masks() {
+    pin_pixi_home_read_only
+
     # Canonicalize + dedupe the search prefixes once.  On merged-/usr systems
     # /bin, /sbin, /usr/bin, /usr/sbin resolve to the same directory; collapsing
     # them here avoids re-checking (and re-resolving) the same candidate under
@@ -5957,24 +5959,29 @@ _is_secret_env_name() {
 }
 
 # pin_pixi_home_read_only
-#   Put the read-only pixi home back on top of the finished mount list.  The
-#   caches mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside
-#   one of them (for example ~/.npm/pixi) would be writable again.  A later
-#   mount covers an earlier one.  Left alone when --rw-path names the pixi home.
+#   Put the read-only pixi home back on top of the mount list.  The caches
+#   mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside one of
+#   them (for example ~/.npm/pixi), or reached through a symlink, would be
+#   writable again.  A later mount covers an earlier one, so the home is mounted
+#   at its own path and at its canonical path.  Left alone when --rw-path names
+#   the pixi home.
 #
-#   Called by print_dry_run and launch_sandbox, after all mounts are built.
+#   Called first thing by build_binary_masks, so that it comes after every other
+#   mount and the binary masks, the very last step, still cover it.
 pin_pixi_home_read_only() {
-    local _p
+    local _p _real
     [[ -d "${PIXI_HOME_DIR}" ]] || return 0
+    _real="$(readlink -f -- "${PIXI_HOME_DIR}")"
     for _p in "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
-        [[ "$(readlink -f -- "${_p}" 2> /dev/null)" == "$(readlink -f -- "${PIXI_HOME_DIR}")" ]] && return 0
+        _p="$(_expand_leading_tilde "${_p}")" || continue
+        [[ "$(readlink -f -- "${_p}" 2> /dev/null)" == "${_real}" ]] && return 0
     done
     BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+    [[ "${_real}" == "${PIXI_HOME_DIR}" ]] || BWRAP_ARGS+=(--ro-bind "${_real}" "${_real}")
 }
 
 print_dry_run() {
     verify_n2c_state_not_exposed
-    pin_pixi_home_read_only
     _net_require_configured
     local _BWRAP_BIN _ENV_BIN _BASH_BIN
     _BWRAP_BIN="$(resolve_bwrap_bin)"
@@ -6106,7 +6113,6 @@ print_dry_run() {
 # to (see "File descriptor relay") and execs bwrap.
 launch_sandbox() {
     verify_n2c_state_not_exposed
-    pin_pixi_home_read_only
     _net_require_configured
     local _BWRAP_BIN _ENV_BIN _BASH_BIN _n
     _BWRAP_BIN="$(resolve_bwrap_bin)"
