@@ -206,6 +206,10 @@ MSG="$(session_home alice "${T}/run" 2>&1)"
 check 'a home on NFS is not used' contains "${MSG}" "${T}/run/alice/home"
 check '... and the reason is given' contains "${MSG}" 'safe for the session database'
 
+FSTYPE=ceph
+check 'a file system not known to be local is not used' \
+    is "$(session_home alice "${T}/run" 2> /dev/null)" "${T}/run/alice/home"
+
 FSTYPE=
 MSG="$(session_home alice "${T}/run" 2>&1)"
 check 'a file system that cannot be named is not used' contains "${MSG}" "${T}/run/alice/home"

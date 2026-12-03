@@ -75,11 +75,11 @@ readonly AGENT_HOME_BASE=/run/nsls2/agent/home
 #
 # Under the agent account's own home when that is a writable directory on local
 # disk, so history survives a reboot. SQLite's WAL mode is unsafe on a network
-# file system, so a home on one, or on one that cannot be identified, is not
-# used. Otherwise under AGENT_HOME_BASE,
+# file system, so only a home on a file system known to be local is used, not
+# one on a network or unidentified file system. Otherwise under AGENT_HOME_BASE,
 # so a host with no usable home still works and history lasts until reboot.
 readonly AGENT_SESSION_SUBDIR=bla
-readonly NETWORK_FSTYPES="nfs nfs4 cifs smb3 lustre gpfs"
+readonly LOCAL_FSTYPES="xfs ext4 ext3 ext2 btrfs"
 
 # The live profile collection, relative to the caller's home. $HOME is a tmpfs
 # in the sandbox, so the rest of the home stays hidden and this one directory
@@ -344,10 +344,10 @@ session_home() {
     account_home="$(getent passwd "${AGENT_ACCOUNT}" | cut -d: -f6)"
     if [[ -n "${account_home}" && -d "${account_home}" && ! -L "${account_home}" && -w "${account_home}" ]]; then
         fstype="$(findmnt -no FSTYPE --target "${account_home}" 2> /dev/null || true)"
-        if [[ -z "${fstype}" || " ${NETWORK_FSTYPES} " == *" ${fstype} "* ]]; then
-            echo "${PROGRAM_NAME}: ${account_home} is on ${fstype:-an unknown file system}, not known to be safe for the session database; keeping sessions in ${base} (lost at reboot)" >&2
-        else
+        if [[ " ${LOCAL_FSTYPES} " == *" ${fstype} "* ]]; then
             base="${account_home}/${AGENT_SESSION_SUBDIR}"
+        else
+            echo "${PROGRAM_NAME}: ${account_home} is on ${fstype:-an unknown file system}, not known to be safe for the session database; keeping sessions in ${base} (lost at reboot)" >&2
         fi
     fi
 

@@ -114,8 +114,10 @@ adds them is only read by a login shell.
   It is `<agent account home>/bla/<caller>/home` when the account has a home
   that is a writable directory on local disk (`/home/xfagent`, mode `0700`),
   which survives a reboot. SQLite's WAL mode is unsafe on a network file
-  system (see [opencode2-db.md](opencode2-db.md)), so a home on NFS, CIFS,
-  Lustre or GPFS, or on a file system `findmnt` cannot name, is not used. When there is no usable home the directory is
+  system (see [opencode2-db.md](opencode2-db.md)), so the home is
+  used only on a file system known to be local (`xfs`, `ext4`, `ext3`, `ext2`,
+  `btrfs`), and not on NFS or any other file system, or one `findmnt` cannot
+  name. When there is no usable home the directory is
   `/run/nsls2/agent/home/<caller>/home` instead, on the tmpfs next to the
   tokens, and history lasts until the next reboot; the launcher says so when
   it falls back for that reason. The `n2c_agent` role makes
