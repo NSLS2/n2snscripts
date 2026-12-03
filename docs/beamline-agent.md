@@ -131,6 +131,14 @@ adds them is only read by a login shell.
 
 Both the key and the tokens come from the `n2c_agent` role in NSLS2/ansible.
 
+## Terminal
+
+The `bwopencode*` wrappers keep the TUI's terminal capability queries off the
+workstation's screen, which would otherwise show them as a line of boxed `ESC`
+glyphs and text such as `?1016$p` before the TUI starts (RHEL 8 terminals). See
+"Terminal capability queries" in [bw-wrappers.md](bw-wrappers.md). `bla` needs
+nothing of its own: it starts the wrapper with no arguments.
+
 ## Audit
 
 Before anything starts:

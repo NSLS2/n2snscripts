@@ -41,8 +41,9 @@
 #   - npm cache: read-write
 #   - System and user binaries: read-only
 #   - SSH binaries: masked (ssh, scp, sftp, ssh-agent, etc.)
-#   - Network tools: masked (telnet, nc/ncat, socat, rsync, rsh)
+#   - Network tools: masked (telnet, nc/ncat, rsync, rsh)
 #   - Kerberos tools: masked (kinit, klist, kdestroy, kswitch)
+#   - Control system tools: masked (caget, caput, camonitor, pvget, pvput, caproto-*)
 #   - Privilege escalation: masked (sudo, su, pkexec)
 #   - Namespace tools: masked (nsenter, unshare, chroot)
 #   - Keyring tools: masked (keyctl)
@@ -500,18 +501,45 @@ build_claude_cache_mount() {
 # or /etc/claude-code.  The alias is resolved before binding so its deployed
 # target remains reachable in the sandbox.
 build_managed_claude_paths() {
+    # The directory is its own tmpfs, made read-only once everything is bound
+    # into it: a plain --dir in the root tmpfs stays writable, and with Claude
+    # Code's own sandbox off a command could drop a file into
+    # managed-settings.d/ and override the managed policy.
+    local _tmpfs=0
     if [[ -e "${CLAUDE_MANAGED_DIR}/managed-settings.json" ]]; then
-        BWRAP_ARGS+=(--dir "${CLAUDE_MANAGED_DIR}")
+        _tmpfs=1
+        BWRAP_ARGS+=(--tmpfs "${CLAUDE_MANAGED_DIR}")
         build_managed_ro_bind \
             "${CLAUDE_MANAGED_DIR}/managed-settings.json" \
             "${CLAUDE_MANAGED_DIR}/managed-settings.json"
+
+        # The managed settings turn on Claude Code's own sandbox.  Inside this
+        # one it gives skill scripts no direct network route (only a proxy
+        # that allows no host) and a read-only uv cache, and bwrap already
+        # confines the session, so a drop-in turns the inner sandbox off.
+        # Claude Code merges managed-settings.d/*.json after the managed file,
+        # so every other managed key stays in force.
+        bwrap_fd_from_data "managed-settings drop-in that turns Claude Code's own sandbox off" \
+            '{"sandbox":{"enabled":false,"failIfUnavailable":false}}'
+        BWRAP_ARGS+=(
+            --dir "${CLAUDE_MANAGED_DIR}/managed-settings.d"
+            --ro-bind-data "${_BWRAP_FD}" "${CLAUDE_MANAGED_DIR}/managed-settings.d/99-bwclaude.json"
+        )
     fi
 
     if [[ -d "${CLAUDE_MANAGED_DIR}/.claude/skills" && -r "${CLAUDE_MANAGED_DIR}/.claude/skills" ]]; then
-        BWRAP_ARGS+=(--dir "${CLAUDE_MANAGED_DIR}" --dir "${CLAUDE_MANAGED_DIR}/.claude")
+        if [[ "${_tmpfs}" -eq 0 ]]; then
+            _tmpfs=1
+            BWRAP_ARGS+=(--tmpfs "${CLAUDE_MANAGED_DIR}")
+        fi
+        BWRAP_ARGS+=(--dir "${CLAUDE_MANAGED_DIR}/.claude")
         build_managed_ro_bind \
             "${CLAUDE_MANAGED_DIR}/.claude/skills" \
             "${CLAUDE_MANAGED_DIR}/.claude/skills"
+    fi
+
+    if [[ "${_tmpfs}" -eq 1 ]]; then
+        BWRAP_ARGS+=(--remount-ro "${CLAUDE_MANAGED_DIR}")
     fi
 }
 

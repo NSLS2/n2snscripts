@@ -61,6 +61,7 @@
 #   - SSH binaries: masked (ssh, scp, sftp, ssh-agent, etc.)
 #   - Network tools: masked (telnet, nc/ncat, socat, rsync, rsh)
 #   - Kerberos tools: masked (kinit, klist, kdestroy, kswitch)
+#   - Control system tools: masked (caget, caput, camonitor, pvget, pvput, caproto-*)
 #   - Privilege escalation: masked (sudo, su, pkexec)
 #   - Namespace tools: masked (nsenter, unshare, chroot)
 #   - Keyring tools: masked (keyctl)
@@ -1291,8 +1292,14 @@ serve_open_start() {
 # root flags --session/-s, --prompt, --log-level and --completions are known to
 # consume the next argument.  Combined short flags are not split.  A bare `--`
 # ends option scanning, so a prompt after `--` can never trigger a refusal.
+# It also sets TOOL_STARTS_TUI, for the terminal handling in
+# opentui_altscreen_prepare: 1 when the arguments start the TUI (no subcommand,
+# or a directory argument) and no argument asks for text only (--help, -h,
+# --version, -v, --completions[=SHELL], --wizard); otherwise 0.
+TOOL_STARTS_TUI=0
 guard_tool_args() {
-    local _n=${#TOOL_ARGS[@]} _i _arg _sub="" _sub_idx=-1 _has_standalone=0 _inject_front=0
+    local _n=${#TOOL_ARGS[@]} _i _arg _sub="" _sub_idx=-1 _has_standalone=0 _inject_front=0 _text_only=0
+    TOOL_STARTS_TUI=0
 
     # Pass 1: options that would bypass the private server (all positions).
     for ((_i = 0; _i < _n; _i++)); do
@@ -1312,6 +1319,28 @@ guard_tool_args() {
                 ;;
             --standalone)
                 _has_standalone=1
+                ;;
+        esac
+    done
+
+    # Text output instead of the TUI, wherever the flag is (the same options
+    # that take a value are skipped, so a prompt that reads "--help" is not one).
+    _i=0
+    while ((_i < _n)); do
+        _arg="${TOOL_ARGS[_i]}"
+        case "${_arg}" in
+            --)
+                break
+                ;;
+            --session | -s | --prompt | --log-level)
+                _i=$((_i + 2))
+                ;;
+            -h | --help | -v | --version | --completions | --completions=* | --wizard)
+                _text_only=1
+                break
+                ;;
+            *)
+                _i=$((_i + 1))
                 ;;
         esac
     done
@@ -1373,6 +1402,9 @@ guard_tool_args() {
 
     if [[ "${_inject_front}" -eq 1 && "${_has_standalone}" -eq 0 ]]; then
         TOOL_ARGS=(--standalone ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"})
+    fi
+    if [[ "${_inject_front}" -eq 1 && "${_text_only}" -eq 0 ]]; then
+        TOOL_STARTS_TUI=1
     fi
 }
 
@@ -1894,6 +1926,9 @@ main() {
         print_dry_run
     else
         serve_open_start
+        if [[ -z "${TEST_CMD}" && "${SERVE}" -eq 0 && "${TOOL_STARTS_TUI}" -eq 1 ]]; then
+            opentui_altscreen_prepare
+        fi
         launch_sandbox
     fi
 }

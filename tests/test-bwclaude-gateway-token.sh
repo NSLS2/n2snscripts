@@ -262,8 +262,7 @@ BWRAP_ARGS=()
 build_managed_claude_paths
 check 'managed settings are bound read-only' \
     contains "${BWRAP_ARGS[*]}" "--ro-bind ${MANAGED}/managed-settings.json ${MANAGED}/managed-settings.json"
-check 'no drop-in changes them' lacks "${BWRAP_ARGS[*]}" 'managed-settings.d'
-check 'no data file is bound' lacks "${BWRAP_ARGS[*]}" '--ro-bind-data'
+check 'the only drop-in turns the inner sandbox off' contains "${BWRAP_ARGS[*]}" "${MANAGED}/managed-settings.d/99-bwclaude.json"
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

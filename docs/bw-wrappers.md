@@ -122,6 +122,23 @@ rejected. The masks on privileged binaries are the very last step, applied after
 other mounts and the environment setup, so a path that covers their directory
 (for example `--ro-path /usr`) does not undo them.
 
+The masked set includes the EPICS command-line clients, so an agent cannot read
+or write PVs with them: the Channel Access tools of EPICS Base (`caget`, `caput`,
+`camonitor`, `cainfo`, `casw`, `caRepeater`, `catime`, `acctst`, `caConnTest`,
+`caEventRate`), the PV Access tools of pvAccessCPP (`pvget`, `pvput`,
+`pvmonitor`, `pvinfo`, `pvcall`, `pvlist`), the PVXS tools (`pvxget`, `pvxput`,
+`pvxmonitor`, `pvxinfo`, `pvxcall`, `pvxlist`) and caproto's `caproto-get`,
+`caproto-put`, `caproto-monitor` and `caproto-repeater`. Each name was checked
+against the upstream Makefiles or `setup.py` that build it (EPICS Base 7.0
+`modules/ca/src/{tools,client}`, pvAccessCPP `pvtoolsSrc`, PVXS `tools`, caproto
+`setup.py`). `eget` is not masked: pvAccessCPP stopped shipping it with 6.1.0.
+Masking looks in `/usr/{bin,sbin}` and
+`/{bin,sbin}`, where managed systems install them, and also in
+`/usr/local/{bin,sbin}` as a precaution: managed systems have none of these
+tools there. Other directories are not searched. Masking does not stop a Python
+library (pyepics, ophyd, caproto, p4p) from reaching the control system; only
+blocking the Channel Access and PV Access ports would.
+
 Tool-specific options are listed in each wrapper's section below.
 
 ## N2C access tokens
@@ -981,6 +998,46 @@ options, `GH_TOKEN_*`).
   `KEY`, `TOKEN`, `PASSWORD`, `SECRET`, or `CREDENTIAL` is printed with the
   value `REDACTED`. Only the printed text is redacted; the real launch passes
   the real values.
+
+## Terminal capability queries (`bwopencode`, `bwopencode2`)
+
+When the TUI starts, OpenTUI (the library it draws with) sends the terminal a
+block of capability queries, and only afterwards switches to the alternate
+screen. The queries therefore reach the shell's own screen. A terminal that
+does not know them prints them: a line of boxed `ESC` glyphs and text such as
+`?1016$p` and `i=opentui-notifications:p=?` appears before the TUI starts, stays
+in the scrollback after it exits, and the next prompt begins on the same line.
+Seen with the VTE terminal on RHEL 8 workstations; newer terminals and tmux
+ignore the queries.
+
+The wrappers switch to the alternate screen themselves, as the last step before
+the sandbox starts (after their own messages, which stay in the scrollback), so
+the queries land there and are cleared. This is done only when a TUI will
+start and stdin and stdout are a terminal, because a command that prints text
+and exits would leave the shell on the alternate screen:
+
+- `bwopencode2` decides from its own argument guard, which already finds the
+  subcommand: it switches for no subcommand (`bwopencode2`, `bwopencode2 -s
+  ses_abc`, `bwopencode2 ~/proj`) and not for a subcommand (`run`, `auth`, ...),
+  for `--help`/`-h`, `--version`/`-v`, `--completions` or `--wizard` anywhere in
+  the arguments, `--exec` or `--serve`.
+- `bwopencode` switches only when it is given no arguments (and no `--exec`),
+  because it has no argument guard.
+
+Set `BWRAP_OPENTUI_ALTSCREEN=0` in the host environment to turn it off.
+Running inside tmux also avoids the printed queries.
+
+Known limit: if opencode exits before it draws anything (for example a bad
+option or a broken install), nothing is left running to switch back, so its
+error message is on the alternate screen and the shell stays there: the
+earlier output and scrollback are hidden, and the message may sit part way down
+a blank screen. Switch back with:
+
+```sh
+tput rmcup
+```
+
+(or `printf '\e[?1049l'`, or `reset`).
 
 ## `bwopencode`
 
@@ -1868,19 +1925,38 @@ Anthropic, is a setting and not a variable, so only the managed file sets it.
 
 ### Claude Code's own sandbox
 
-The managed settings (`/etc/claude-code/managed-settings.json`, from the
-`compliance` role) are bound into the sandbox read-only and applied as they are.
-They turn on Claude Code's own sandbox with `sandbox.failIfUnavailable`, so
-`claude` refuses to start unless `bubblewrap` and `socat` are installed on the
-host (`socat` is not masked inside `bwclaude`). Install it with
-`dnf install socat`; without it `claude` stops with "Refusing to start without
-a working sandbox".
+Where the managed settings (`/etc/claude-code/managed-settings.json`, from the
+`compliance` role) turn on Claude Code's own sandbox, it would run inside the
+`bwclaude` one. Two things make that a poor fit:
 
-Claude Code's sandbox then runs inside the `bwclaude` sandbox, and the managed
-`sandbox.filesystem.denyRead` list (`~/.aws`, `~/.ssh`, `~/.config/gh`,
-`~/.azure`, `~/.docker/config.json`) is enforced by Claude Code as well as by
-`bwclaude`, which never mounts the home directory and refuses `--ro-path` and
-`--rw-path` for all of those directories (`tests/test-blocked-paths.sh`).
+- It has no direct network route (connections must use its proxy, which allows
+  no host by default) and a read-only uv cache, so skill scripts that connect
+  directly (`pvws.py`, the Loki, Mimir and NeDi readers, and others) fail inside
+  it with a name resolution error (NSLS2/ansible#5196).
+- With `sandbox.failIfUnavailable`, `claude` refuses to start on a host without
+  `bubblewrap` and `socat`.
+
+`bwrap` already confines the session, so `bwclaude` binds a drop-in,
+`/etc/claude-code/managed-settings.d/99-bwclaude.json`, that sets
+`sandbox.enabled` and `sandbox.failIfUnavailable` to `false`. Claude Code merges
+the drop-in after the managed file, so every other managed key stays in force.
+The drop-in is added only when the managed file exists, and only inside the
+sandbox: `claude` run outside `bwclaude` keeps the strict policy. Skills then
+run as they do under `bwopencode2`.
+
+What `bwclaude` relies on instead is the outer sandbox: the home directory is
+not mounted, `--ro-path` and `--rw-path` refuse the credential directories that
+the managed `sandbox.filesystem.denyRead` list names (`~/.aws`, `~/.azure`,
+`~/.ssh`, `~/.config/gh`, `~/.docker`; `tests/test-blocked-paths.sh`), and the
+network is the sandbox's own (DNS logged by the relay). Claude Code's write
+protection for `.claude/` settings, hooks and `.mcp.json` in the working
+directory no longer applies.
+
+`/etc/claude-code` inside the sandbox is a tmpfs of its own, made read-only once
+the managed files and skills are bound into it. Without that, a command could
+write its own file into `managed-settings.d/` (Claude Code merges it after the
+managed file) and override the managed policy, which the inner sandbox used to
+prevent.
 
 Additional options:
 

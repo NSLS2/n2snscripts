@@ -2113,6 +2113,9 @@ build_base_sandbox() {
 #   SSH           – lateral movement via remote shell / file transfer
 #   Network       – arbitrary TCP/UDP connections, reverse shells
 #   Kerberos      – ticket-based authentication to network services
+#   Control system – EPICS Channel Access / PV Access command-line clients
+#                   (they read and write PVs; Python EPICS libraries are not
+#                   masked)
 #   Keyring       – kernel keyring manipulation
 #   Priv-escalation – sudo/su/pkexec
 #   Namespace     – sandbox escape via nsenter/unshare/chroot
@@ -2126,6 +2129,11 @@ _MASKED_BINS=(
     telnet nc ncat netcat rsync rsh rlogin rexec
     # Kerberos
     kinit klist kdestroy kswitch
+    # Control system
+    caget caput camonitor cainfo casw caRepeater catime acctst caConnTest caEventRate
+    pvget pvput pvmonitor pvinfo pvcall pvlist
+    pvxget pvxput pvxmonitor pvxinfo pvxcall pvxlist
+    caproto-get caproto-put caproto-monitor caproto-repeater
     # Keyring
     keyctl
     # Privilege escalation
@@ -2141,7 +2149,7 @@ build_binary_masks() {
     declare -A _prefix_seen=()
     local -a _canon_prefixes=()
     local _p _pc
-    for _p in /usr/bin /usr/sbin /usr/lib/openssh /usr/libexec/openssh /bin /sbin; do
+    for _p in /usr/local/bin /usr/local/sbin /usr/bin /usr/sbin /usr/lib/openssh /usr/libexec/openssh /bin /sbin; do
         [[ -d "${_p}" ]] || continue
         _pc="$(readlink -f "${_p}" 2> /dev/null || printf '%s' "${_p}")"
         [[ -n "${_prefix_seen["${_pc}"]:-}" ]] && continue
@@ -5079,6 +5087,43 @@ build_telemetry_env() {
     )
 }
 
+# ── OpenTUI capability probes ────────────────────────────────────
+# opentui_altscreen_prepare  (OpenTUI tools only: bwopencode, bwopencode2)
+#   At startup OpenTUI sends the terminal a block of capability queries
+#   (CSI > 0 q, CSI ? 1016 $ p, OSC 99 ... and so on) and only then switches
+#   to the alternate screen, so the queries reach the main screen.  A terminal
+#   that does not know them prints them: a line of boxed "ESC" glyphs and
+#   text such as "?1016$p" on the shell's screen, left behind when the TUI
+#   exits, with the next prompt on the same line.  Seen with the VTE terminal
+#   of RHEL 8 workstations.  Newer terminals, and tmux, ignore unknown
+#   queries.
+#
+#   Switching to the alternate screen first moves the queries there, where
+#   they are cleared when OpenTUI switches again and discarded when it
+#   leaves, so the main screen is untouched.  launch_sandbox sends the switch
+#   as its last step before the exec, after its own messages, which belong on
+#   the main screen.
+#
+#   The caller decides that the tool will start its TUI, and does not call
+#   this for --exec, --serve, a subcommand or text output (--help, --version):
+#   those never run OpenTUI's exit, so the shell would be left on the
+#   alternate screen.  This function adds the checks the caller cannot make:
+#   both ends are a terminal, and the host has not turned it off.
+#
+#   The same happens if the tool exits before it draws anything (a bad
+#   option, a broken install): nothing is left running to switch back, so its
+#   error is on the alternate screen and the shell stays there until
+#   `tput rmcup`.  See docs/bw-wrappers.md.
+#
+#   BWRAP_OPENTUI_ALTSCREEN   0: do not switch.  Anything else: switch.
+OPENTUI_ALTSCREEN=0
+opentui_altscreen_prepare() {
+    OPENTUI_ALTSCREEN=0
+    [[ "${BWRAP_OPENTUI_ALTSCREEN-1}" != 0 ]] || return 0
+    [[ -t 0 && -t 1 ]] || return 0
+    OPENTUI_ALTSCREEN=1
+}
+
 # ── Environment variables ────────────────────────────────────────
 # The sandbox environment is exactly bwrap's environment, which
 # launch_sandbox builds from scratch with `env -i` (a few base variables plus
@@ -6114,6 +6159,9 @@ launch_sandbox() {
         exec {_hold}<> "${_NET_LOG_FIFO}"
         exec 2>> "${_NET_LOG_FIFO}"
         exec {_hold}<&-
+    fi
+    if [[ "${OPENTUI_ALTSCREEN}" -eq 1 ]]; then
+        printf '\033[?1049h'
     fi
     exec "${_ENV_BIN}" -i \
         HOME="${_HOME}" \
