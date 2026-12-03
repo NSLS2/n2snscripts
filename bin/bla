@@ -430,6 +430,9 @@ main() {
     fi
     export AIFAPIM_HOST="${gateway}"
     export AIFAPIM_API_KEY="${key}"
+    # bwclaude signs in with a mounted aifapim token alone, and the gateway
+    # refuses the app-only token of this account on that route: use the key.
+    export N2C_GATEWAY=off
     # The gateway wants an Entra token as well as the key. The path, not the
     # token: the file is mounted by --n2c-token and the wrapper's plugin reads
     # it, so a token minted mid-session is picked up without a restart.

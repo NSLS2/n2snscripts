@@ -250,6 +250,12 @@ minutes, and does nothing unless both `AIFAPIM_HOST` and `AIFAPIM_TOKEN_FILE`
 are set. `bwopencode` does not forward the variable: OpenCode 1 does not load
 the plugin.
 
+`bwclaude` and `bwcodex` use a mounted `aifapim` token alone, with no key, and
+the gateway refuses an app-only token on that route. `bla` therefore sets
+`N2C_GATEWAY=off`, so a beamline agent keeps using its key; the token stays
+mounted for the plugin and for skills. Do the same for any other service
+account that starts them.
+
 ## Sandbox context
 
 An agent that does not know it runs in a sandbox guesses: it takes a read-only
