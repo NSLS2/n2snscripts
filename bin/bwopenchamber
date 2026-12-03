@@ -320,8 +320,9 @@ och_check_args() {
 
 # och_node_version BIN: print BIN's Node.js version (MAJOR.MINOR.PATCH), or fail.
 # The candidates come from PATH and from directories the sandbox may be able to
-# write to (~/.pixi/bin is read-write inside it, and pixi global installs node
-# there), and the launcher runs on the host.  So BIN is never run on the host:
+# write to (an activated project environment, or ~/.pixi/bin, which older
+# launchers mounted read-write; pixi global installs node there), and the
+# launcher runs on the host.  So BIN is never run on the host:
 # `--version` runs in a sandbox of its own (och_probe_args) that has no network,
 # an empty environment (env -i, also for bwrap itself) and only the system
 # directories and BIN's own directories, read-only: not the home directory,

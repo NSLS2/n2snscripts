@@ -1015,7 +1015,7 @@ SERVE_OPEN_CANDIDATES=(google-chrome google-chrome-stable chromium chromium-brow
 # Where the browser may come from.  The browser is
 # started on the host, outside the sandbox, so it is never looked up on PATH:
 # that can include a directory the sandbox can write to (an activated project
-# environment, ~/.pixi), and a program planted there would run outside the
+# environment), and a program planted there would run outside the
 # sandbox.  It is looked up in these system directories only, and the file must
 # be owned by SERVE_OPEN_UID (root) and not writable by group or others (see
 # serve_open_trusted).  The tests set both (tests/bwopencode2-harness).

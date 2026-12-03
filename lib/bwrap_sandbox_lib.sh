@@ -4734,10 +4734,19 @@ build_git_mounts() {
     done
 }
 
-# ── Pixi cache (read-write) + config (read-only) ────────────────
+# ── Pixi home + config (read-only) ──────────────────────────────
+# Read-only: the host runs the tools in $PIXI_HOME/bin (pixi global installs)
+# outside the sandbox, so a program replaced there would escape it.  Project
+# work (pixi install/run/add/exec) writes to the project's .pixi and the cache
+# directory, not here; only pixi global and pixi self-update need the host.
+# --rw-path on the pixi home is the one way to make it writable.
 build_pixi_mounts() {
     if [[ -d "${PIXI_HOME_DIR}" ]]; then
-        BWRAP_ARGS+=(--bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        if _pixi_home_rw_requested; then
+            BWRAP_ARGS+=(--bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        else
+            BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        fi
     fi
 
     # Pixi checks multiple config locations; bind any that exist.
@@ -5612,11 +5621,13 @@ _bwrap_context_render() {
 #   Generate the context file for launcher TOOL and emit its mount.  Call it
 #   after every other mount builder and after build_env_vars and the tool's
 #   own environment builder (it lists SANDBOX_ENV), and before
-#   build_binary_masks.  Does nothing under --no-sandbox-context.  Sets
+#   build_binary_masks.  Always pins the pixi home read-only first; otherwise
+#   does nothing under --no-sandbox-context.  Sets
 #   SANDBOX_CONTEXT_PATH (and _SANDBOX_CONTEXT_TEXT) when the file is mounted.
 build_sandbox_context() {
     local _tool="$1"
     local _dir="${_HOME}/.sandbox" _file="${_HOME}/.sandbox/AGENTS.md"
+    pin_pixi_home_read_only
     SANDBOX_CONTEXT_PATH=""
     [[ "${SANDBOX_CONTEXT_ENABLED}" -eq 1 ]] || return 0
 
@@ -5873,7 +5884,7 @@ resolve_env_bin() {
 #   Echo the absolute path of the bwrap binary to run.
 #
 #   bwrap is NOT looked up on PATH: the sandbox mounts directories a user can
-#   write to (for example ~/.pixi), so a "bwrap" earlier on PATH could replace
+#   write to (for example ~/.npm), so a "bwrap" earlier on PATH could replace
 #   the sandbox itself on the next launch.  Instead:
 #     1. /opt/nsls2/bin/bwrap, an optional administrator-managed build, if it
 #        exists;
@@ -5952,6 +5963,54 @@ _is_secret_env_name() {
         *KEY* | *TOKEN* | *PASSWORD* | *SECRET* | *CREDENTIAL*) return 0 ;;
         *) return 1 ;;
     esac
+}
+
+# _pixi_home_rw_requested
+#   Return 0 when --rw-path names the pixi home (a leading ~ is expanded as
+#   validate_extra_path does, symlinks are resolved on both sides).
+_pixi_home_rw_requested() {
+    local _p _real
+    _real="$(readlink -f -- "${PIXI_HOME_DIR}")"
+    for _p in "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+        _p="$(_expand_leading_tilde "${_p}")" || continue
+        [[ "$(readlink -f -- "${_p}" 2> /dev/null)" == "${_real}" ]] && return 0
+    done
+    return 1
+}
+
+# pin_pixi_home_read_only
+#   Put the read-only pixi home back on top of the mount list.  The caches
+#   mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside one of
+#   them (for example ~/.npm/pixi), or reached through a symlink, would be
+#   writable again.  A later mount covers an earlier one, so the home is mounted
+#   at its own path and at its canonical path, and again at every destination
+#   where a read-write bind has the pixi home, a directory in it, or a
+#   directory above it as its source (for example ~/.npm that is a symlink to
+#   ~/.pixi, or to a directory that holds it).  Left alone when --rw-path names
+#   the pixi home.
+#
+#   Called first thing by build_sandbox_context, which every launcher runs after
+#   its other mounts and before build_binary_masks: the context file lists the
+#   mounts as they end up, and the binary masks, the very last step, still
+#   cover the pin.
+pin_pixi_home_read_only() {
+    local _real _i _src
+    local -a _pins=()
+    [[ -d "${PIXI_HOME_DIR}" ]] || return 0
+    ! _pixi_home_rw_requested || return 0
+    _real="$(readlink -f -- "${PIXI_HOME_DIR}")"
+    _pins+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+    [[ "${_real}" == "${PIXI_HOME_DIR}" ]] || _pins+=(--ro-bind "${_real}" "${_real}")
+    for ((_i = 0; _i + 2 < ${#BWRAP_ARGS[@]}; _i++)); do
+        [[ "${BWRAP_ARGS[_i]}" == --bind ]] || continue
+        _src="$(readlink -f -- "${BWRAP_ARGS[_i + 1]}" 2> /dev/null || true)"
+        if [[ "${_src}" == "${_real}" || "${_src}" == "${_real}/"* ]]; then
+            _pins+=(--ro-bind "${_src}" "${BWRAP_ARGS[_i + 2]}")
+        elif [[ "${_real}" == "${_src}/"* ]]; then
+            _pins+=(--ro-bind "${_real}" "${BWRAP_ARGS[_i + 2]}/${_real#"${_src}"/}")
+        fi
+    done
+    BWRAP_ARGS+=("${_pins[@]}")
 }
 
 print_dry_run() {

@@ -92,7 +92,7 @@ run() {
         -u OPENCODE_SERVER_PASSWORD -u OPENCODE_PASSWORD -u OPENCHAMBER_HOST \
         -u OPENCHAMBER_UI_PASSWORD -u OPENCHAMBER_RELAY_URL -u OPENCODE2_DB_GUARD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
-        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE \
+        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE -u PIXI_HOME -u NPM_CONFIG_CACHE \
         HOME="${T}/home" PATH="${NODE}:${PATH}" BWOPENCHAMBER_DIR="${T}/app" \
         BWOPENCHAMBER_NODE_DIRS="${T}/no-nodes" \
         HARNESS_OC2_BIN="${T}/oc2/opencode.exe" ${_env[@]+"${_env[@]}"} \
@@ -347,6 +347,85 @@ NODE="${T}/node/24.14.0"
 run BWOPENCHAMBER_DIR="${T}/missing" --
 check 'a missing install is refused' rc_is 1
 check '... with a message' contains "${ERR}" 'OpenChamber is not installed'
+
+# ── the pixi home ────────────────────────────────────────────────────────
+# The host runs the tools in ~/.pixi/bin, so the sandbox must not write there.
+
+mkdir -p "${T}/home/.pixi/bin" "${T}/pixi-other"
+run --
+check 'the pixi home is mounted read-only' contains "${OUT}" "--ro-bind ${T}/home/.pixi ${T}/home/.pixi"
+check '... and not read-write' lacks "${OUT}" "--bind ${T}/home/.pixi "
+run PIXI_HOME="${T}/pixi-other" --
+check 'a PIXI_HOME elsewhere is mounted read-only' contains "${OUT}" "--ro-bind ${T}/pixi-other ${T}/pixi-other"
+check '... and not read-write' lacks "${OUT}" "--bind ${T}/pixi-other "
+check '... and the default ~/.pixi is not mounted' lacks "${OUT}" "${T}/home/.pixi ${T}/home/.pixi"
+# A PIXI_HOME inside a read-write cache must still end up read-only: the mount
+# that makes it so has to come after the cache's own.
+mkdir -p "${T}/home/.npm/pixi"
+run PIXI_HOME="${T}/home/.npm/pixi" --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+pixi_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a PIXI_HOME inside ~/.npm: the cache is mounted read-write' [ -n "${npm_line}" ]
+check '... and the pixi home is mounted read-only after it' [ "${pixi_line:-0}" -gt "${npm_line:-0}" ]
+check '... and the sandbox context file lists it as read-only' contains "${OUT}" '`~/.npm/pixi` | ro |'
+run PIXI_HOME="${T}/home/.npm/pixi" -- --no-sandbox-context
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+pixi_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '... also with --no-sandbox-context, the pixi home is read-only after the npm mount' [ "${pixi_line:-0}" -gt "${npm_line:-0}" ]
+run PIXI_HOME="${T}/pixi-other" -- --rw-path "${T}/pixi-other"
+ro_line="$(grep -n -- "--ro-bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+rw_line="$(grep -n -- "--bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '--rw-path on the pixi home: the read-write mount comes last' [ "${rw_line:-0}" -gt "${ro_line:-0}" ]
+# ~ in --rw-path is expanded the way the extra-path mounts expand it.
+mkdir -p "${T}/home/.pixi-rw"
+# shellcheck disable=SC2088  # the launcher expands the tilde, not the shell
+run PIXI_HOME="${T}/home/.pixi-rw" -- --rw-path '~/.pixi-rw'
+ro_line="$(grep -n -- "--ro-bind ${T}/home/.pixi-rw " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+rw_line="$(grep -n -- "--bind ${T}/home/.pixi-rw " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '--rw-path ~/... on the pixi home is left alone too' [ "${rw_line:-0}" -gt "${ro_line:-0}" ]
+# ~/.pixi as a symlink into a read-write cache: the real path is covered as well.
+mv "${T}/home/.pixi" "${T}/home/.pixi-dir"
+ln -s "${T}/home/.npm/pixi" "${T}/home/.pixi"
+run --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+real_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlinked pixi home: the real path is read-only after the npm mount' [ "${real_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.pixi"
+mv "${T}/home/.pixi-dir" "${T}/home/.pixi"
+# ~/.npm as a symlink to ~/.pixi: the npm mount is another way in, covered too.
+mv "${T}/home/.npm" "${T}/home/.npm-dir"
+ln -s "${T}/home/.pixi" "${T}/home/.npm"
+run --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+alias_line="$(grep -n -- "--ro-bind ${T}/home/.pixi ${T}/home/.npm " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlink to the pixi home as ~/.npm: read-only after the npm mount' [ "${alias_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.npm"
+mv "${T}/home/.npm-dir" "${T}/home/.npm"
+# ~/.npm as a symlink to a directory that holds the pixi home: covered at ~/.npm/pixi.
+mv "${T}/home/.npm" "${T}/home/.npm-dir"
+mkdir -p "${T}/parent/pixi/bin"
+ln -s "${T}/parent" "${T}/home/.npm"
+run PIXI_HOME="${T}/parent/pixi" --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+alias_line="$(grep -n -- "--ro-bind ${T}/parent/pixi ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlink to a directory holding the pixi home as ~/.npm: read-only after the npm mount' [ "${alias_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.npm"
+mv "${T}/home/.npm-dir" "${T}/home/.npm"
+# --rw-path on a symlinked pixi home: writable at the configured path too.
+mv "${T}/home/.pixi" "${T}/home/.pixi-dir"
+ln -s "${T}/home/.npm/pixi" "${T}/home/.pixi"
+# shellcheck disable=SC2088  # the launcher expands the tilde, not the shell
+run -- --rw-path '~/.pixi'
+check '--rw-path on a symlinked pixi home: mounted read-write at the configured path' \
+    contains "${OUT}" "--bind ${T}/home/.pixi ${T}/home/.pixi"
+check '... and not read-only at either path' matches "$(grep -c -- "--ro-bind ${T}/home/.\(pixi\|npm/pixi\) " <<< "${OUT}")" '^0$'
+rm "${T}/home/.pixi"
+mv "${T}/home/.pixi-dir" "${T}/home/.pixi"
+# The pin must not cover the binary masks, which come last (a PIXI_HOME of /usr is accepted).
+run PIXI_HOME=/usr --
+pin_line="$(grep -n -- '--ro-bind /usr /usr ' <<< "${OUT}" | tail -1 | cut -d: -f1)"
+mask_line="$(grep -n -- '--ro-bind /dev/null /usr/bin/ssh ' <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'the binary masks come after the pixi home mount' [ "${mask_line:-0}" -gt "${pin_line:-0}" ]
 
 # ── --ssh-config and --help ──────────────────────────────────────────────
 
