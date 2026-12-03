@@ -367,6 +367,11 @@ npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d:
 pixi_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
 check 'a PIXI_HOME inside ~/.npm: the cache is mounted read-write' [ -n "${npm_line}" ]
 check '... and the pixi home is mounted read-only after it' [ "${pixi_line:-0}" -gt "${npm_line:-0}" ]
+check '... and the sandbox context file lists it as read-only' contains "${OUT}" '`~/.npm/pixi` | ro |'
+run PIXI_HOME="${T}/home/.npm/pixi" -- --no-sandbox-context
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+pixi_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '... also with --no-sandbox-context, the pixi home is read-only after the npm mount' [ "${pixi_line:-0}" -gt "${npm_line:-0}" ]
 run PIXI_HOME="${T}/pixi-other" -- --rw-path "${T}/pixi-other"
 ro_line="$(grep -n -- "--ro-bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
 rw_line="$(grep -n -- "--bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"

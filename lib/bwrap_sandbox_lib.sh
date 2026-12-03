@@ -2122,8 +2122,6 @@ _MASKED_BINS=(
     nsenter unshare chroot
 )
 build_binary_masks() {
-    pin_pixi_home_read_only
-
     # Canonicalize + dedupe the search prefixes once.  On merged-/usr systems
     # /bin, /sbin, /usr/bin, /usr/sbin resolve to the same directory; collapsing
     # them here avoids re-checking (and re-resolving) the same candidate under
@@ -5621,11 +5619,13 @@ _bwrap_context_render() {
 #   Generate the context file for launcher TOOL and emit its mount.  Call it
 #   after every other mount builder and after build_env_vars and the tool's
 #   own environment builder (it lists SANDBOX_ENV), and before
-#   build_binary_masks.  Does nothing under --no-sandbox-context.  Sets
+#   build_binary_masks.  Always pins the pixi home read-only first; otherwise
+#   does nothing under --no-sandbox-context.  Sets
 #   SANDBOX_CONTEXT_PATH (and _SANDBOX_CONTEXT_TEXT) when the file is mounted.
 build_sandbox_context() {
     local _tool="$1"
     local _dir="${_HOME}/.sandbox" _file="${_HOME}/.sandbox/AGENTS.md"
+    pin_pixi_home_read_only
     SANDBOX_CONTEXT_PATH=""
     [[ "${SANDBOX_CONTEXT_ENABLED}" -eq 1 ]] || return 0
 
@@ -5987,8 +5987,10 @@ _pixi_home_rw_requested() {
 #   ~/.pixi, or to a directory that holds it).  Left alone when --rw-path names
 #   the pixi home.
 #
-#   Called first thing by build_binary_masks, so that it comes after every other
-#   mount and the binary masks, the very last step, still cover it.
+#   Called first thing by build_sandbox_context, which every launcher runs after
+#   its other mounts and before build_binary_masks: the context file lists the
+#   mounts as they end up, and the binary masks, the very last step, still
+#   cover the pin.
 pin_pixi_home_read_only() {
     local _real _i _src
     local -a _pins=()
