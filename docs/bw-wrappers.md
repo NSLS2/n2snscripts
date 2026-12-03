@@ -1817,6 +1817,41 @@ mode. The wrapper forces `CLAUDE_CODE_USE_FOUNDRY=1` and plumbs:
 The legacy `ANTHROPIC_API_KEY` / `ANTHROPIC_BASE_URL` env vars are *not*
 honored in foundry mode and the wrapper no longer sets them.
 
+### Claude Code's own sandbox
+
+Where the managed settings (`/etc/claude-code/managed-settings.json`, from the
+`compliance` role) turn on Claude Code's own sandbox, it would run inside the
+`bwclaude` one. Two things make that a poor fit:
+
+- It has no direct network route (connections must use its proxy, which allows
+  no host by default) and a read-only uv cache, so skill scripts that connect
+  directly (`pvws.py`, the Loki, Mimir and NeDi readers, and others) fail inside
+  it with a name resolution error (NSLS2/ansible#5196).
+- With `sandbox.failIfUnavailable`, `claude` refuses to start on a host without
+  `bubblewrap` and `socat`.
+
+`bwrap` already confines the session, so `bwclaude` binds a drop-in,
+`/etc/claude-code/managed-settings.d/99-bwclaude.json`, that sets
+`sandbox.enabled` and `sandbox.failIfUnavailable` to `false`. Claude Code merges
+the drop-in after the managed file, so every other managed key stays in force.
+The drop-in is added only when the managed file exists, and only inside the
+sandbox: `claude` run outside `bwclaude` keeps the strict policy. Skills then
+run as they do under `bwopencode2`.
+
+What `bwclaude` relies on instead is the outer sandbox: the home directory is
+not mounted, `--ro-path` and `--rw-path` refuse the credential directories that
+the managed `sandbox.filesystem.denyRead` list names (`~/.aws`, `~/.azure`,
+`~/.ssh`, `~/.config/gh`, `~/.docker`; `tests/test-blocked-paths.sh`), and the
+network is the sandbox's own (DNS logged by the relay). Claude Code's write
+protection for `.claude/` settings, hooks and `.mcp.json` in the working
+directory no longer applies.
+
+`/etc/claude-code` inside the sandbox is a tmpfs of its own, made read-only once
+the managed files and skills are bound into it. Without that, a command could
+write its own file into `managed-settings.d/` (Claude Code merges it after the
+managed file) and override the managed policy, which the inner sandbox used to
+prevent.
+
 Additional options:
 
 | Option | Effect |

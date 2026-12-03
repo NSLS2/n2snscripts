@@ -41,7 +41,7 @@
 #   - npm cache: read-write
 #   - System and user binaries: read-only
 #   - SSH binaries: masked (ssh, scp, sftp, ssh-agent, etc.)
-#   - Network tools: masked (telnet, nc/ncat, socat, rsync, rsh)
+#   - Network tools: masked (telnet, nc/ncat, rsync, rsh)
 #   - Kerberos tools: masked (kinit, klist, kdestroy, kswitch)
 #   - Control system tools: masked (caget, caput, camonitor, pvget, pvput, caproto-*)
 #   - Privilege escalation: masked (sudo, su, pkexec)
@@ -122,7 +122,7 @@
 set -euo pipefail
 
 # Source the shared sandbox library.
-SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
 # shellcheck source=../lib/bwrap_sandbox_lib.sh
 source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 
@@ -130,6 +130,9 @@ source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 # Tool-specific state
 # ═══════════════════════════════════════════════════════════════════
 
+# Where Claude Code looks for managed settings.  A plain assignment, not read
+# from the environment: the tests set it after sourcing this file.
+CLAUDE_MANAGED_DIR=/etc/claude-code
 INIT_AUTH=0
 DEBUG_MODE=0
 FORWARD_GH_TOKENS=0
@@ -481,18 +484,45 @@ build_claude_cache_mount() {
 # or /etc/claude-code.  The alias is resolved before binding so its deployed
 # target remains reachable in the sandbox.
 build_managed_claude_paths() {
-    if [[ -e /etc/claude-code/managed-settings.json ]]; then
-        BWRAP_ARGS+=(--dir /etc/claude-code)
+    # The directory is its own tmpfs, made read-only once everything is bound
+    # into it: a plain --dir in the root tmpfs stays writable, and with Claude
+    # Code's own sandbox off a command could drop a file into
+    # managed-settings.d/ and override the managed policy.
+    local _tmpfs=0
+    if [[ -e "${CLAUDE_MANAGED_DIR}/managed-settings.json" ]]; then
+        _tmpfs=1
+        BWRAP_ARGS+=(--tmpfs "${CLAUDE_MANAGED_DIR}")
         build_managed_ro_bind \
-            /etc/claude-code/managed-settings.json \
-            /etc/claude-code/managed-settings.json
+            "${CLAUDE_MANAGED_DIR}/managed-settings.json" \
+            "${CLAUDE_MANAGED_DIR}/managed-settings.json"
+
+        # The managed settings turn on Claude Code's own sandbox.  Inside this
+        # one it gives skill scripts no direct network route (only a proxy
+        # that allows no host) and a read-only uv cache, and bwrap already
+        # confines the session, so a drop-in turns the inner sandbox off.
+        # Claude Code merges managed-settings.d/*.json after the managed file,
+        # so every other managed key stays in force.
+        bwrap_fd_from_data "managed-settings drop-in that turns Claude Code's own sandbox off" \
+            '{"sandbox":{"enabled":false,"failIfUnavailable":false}}'
+        BWRAP_ARGS+=(
+            --dir "${CLAUDE_MANAGED_DIR}/managed-settings.d"
+            --ro-bind-data "${_BWRAP_FD}" "${CLAUDE_MANAGED_DIR}/managed-settings.d/99-bwclaude.json"
+        )
     fi
 
-    if [[ -d /etc/claude-code/.claude/skills && -r /etc/claude-code/.claude/skills ]]; then
-        BWRAP_ARGS+=(--dir /etc/claude-code --dir /etc/claude-code/.claude)
+    if [[ -d "${CLAUDE_MANAGED_DIR}/.claude/skills" && -r "${CLAUDE_MANAGED_DIR}/.claude/skills" ]]; then
+        if [[ "${_tmpfs}" -eq 0 ]]; then
+            _tmpfs=1
+            BWRAP_ARGS+=(--tmpfs "${CLAUDE_MANAGED_DIR}")
+        fi
+        BWRAP_ARGS+=(--dir "${CLAUDE_MANAGED_DIR}/.claude")
         build_managed_ro_bind \
-            /etc/claude-code/.claude/skills \
-            /etc/claude-code/.claude/skills
+            "${CLAUDE_MANAGED_DIR}/.claude/skills" \
+            "${CLAUDE_MANAGED_DIR}/.claude/skills"
+    fi
+
+    if [[ "${_tmpfs}" -eq 1 ]]; then
+        BWRAP_ARGS+=(--remount-ro "${CLAUDE_MANAGED_DIR}")
     fi
 }
 
@@ -695,4 +725,7 @@ main() {
     fi
 }
 
-main "$@"
+# Run only when executed, so the tests can source this file for its functions.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi
