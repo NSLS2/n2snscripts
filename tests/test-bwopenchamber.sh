@@ -92,7 +92,7 @@ run() {
         -u OPENCODE_SERVER_PASSWORD -u OPENCODE_PASSWORD -u OPENCHAMBER_HOST \
         -u OPENCHAMBER_UI_PASSWORD -u OPENCHAMBER_RELAY_URL -u OPENCODE2_DB_GUARD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
-        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE \
+        -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME -u BWOPENCHAMBER_NODE -u PIXI_HOME \
         HOME="${T}/home" PATH="${NODE}:${PATH}" BWOPENCHAMBER_DIR="${T}/app" \
         BWOPENCHAMBER_NODE_DIRS="${T}/no-nodes" \
         HARNESS_OC2_BIN="${T}/oc2/opencode.exe" ${_env[@]+"${_env[@]}"} \
@@ -359,6 +359,18 @@ run PIXI_HOME="${T}/pixi-other" --
 check 'a PIXI_HOME elsewhere is mounted read-only' contains "${OUT}" "--ro-bind ${T}/pixi-other ${T}/pixi-other"
 check '... and not read-write' lacks "${OUT}" "--bind ${T}/pixi-other "
 check '... and the default ~/.pixi is not mounted' lacks "${OUT}" "${T}/home/.pixi ${T}/home/.pixi"
+# A PIXI_HOME inside a read-write cache must still end up read-only: the mount
+# that makes it so has to come after the cache's own.
+mkdir -p "${T}/home/.npm/pixi"
+run PIXI_HOME="${T}/home/.npm/pixi" --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+pixi_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a PIXI_HOME inside ~/.npm: the cache is mounted read-write' [ -n "${npm_line}" ]
+check '... and the pixi home is mounted read-only after it' [ "${pixi_line:-0}" -gt "${npm_line:-0}" ]
+run PIXI_HOME="${T}/pixi-other" -- --rw-path "${T}/pixi-other"
+ro_line="$(grep -n -- "--ro-bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+rw_line="$(grep -n -- "--bind ${T}/pixi-other " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check '--rw-path on the pixi home: the read-write mount comes last' [ "${rw_line:-0}" -gt "${ro_line:-0}" ]
 
 # ── --ssh-config and --help ──────────────────────────────────────────────
 

@@ -866,7 +866,10 @@ mount `$PIXI_HOME` (default `~/.pixi`) **read-only**. A session still runs
 project's own `.pixi` directory and the cache, not to the pixi home. Only
 `pixi global ...` and `pixi self-update` fail there (read-only file system); run
 them on the host. When `PIXI_HOME` names another directory, only that directory
-is mounted and the default `~/.pixi` is not in the sandbox at all.
+is mounted and the default `~/.pixi` is not in the sandbox at all. The mount is
+repeated last, after every automatic read-write mount, so a `PIXI_HOME` inside
+`~/.npm` or another cache stays read-only. `--rw-path` on the pixi home is the
+one way to make it writable.
 
 This closes the pixi home only. The working directory is read-write by design,
 and so is everything in it that the host runs later (git hooks, pixi tasks,

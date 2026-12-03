@@ -5956,8 +5956,25 @@ _is_secret_env_name() {
     esac
 }
 
+# pin_pixi_home_read_only
+#   Put the read-only pixi home back on top of the finished mount list.  The
+#   caches mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside
+#   one of them (for example ~/.npm/pixi) would be writable again.  A later
+#   mount covers an earlier one.  Left alone when --rw-path names the pixi home.
+#
+#   Called by print_dry_run and launch_sandbox, after all mounts are built.
+pin_pixi_home_read_only() {
+    local _p
+    [[ -d "${PIXI_HOME_DIR}" ]] || return 0
+    for _p in "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+        [[ "$(readlink -f -- "${_p}" 2> /dev/null)" == "$(readlink -f -- "${PIXI_HOME_DIR}")" ]] && return 0
+    done
+    BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+}
+
 print_dry_run() {
     verify_n2c_state_not_exposed
+    pin_pixi_home_read_only
     _net_require_configured
     local _BWRAP_BIN _ENV_BIN _BASH_BIN
     _BWRAP_BIN="$(resolve_bwrap_bin)"
@@ -6089,6 +6106,7 @@ print_dry_run() {
 # to (see "File descriptor relay") and execs bwrap.
 launch_sandbox() {
     verify_n2c_state_not_exposed
+    pin_pixi_home_read_only
     _net_require_configured
     local _BWRAP_BIN _ENV_BIN _BASH_BIN _n
     _BWRAP_BIN="$(resolve_bwrap_bin)"
