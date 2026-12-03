@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests for the git config bla writes for a session: the commit identity, the
-# credential helper for https://github.com, the keys the agent reads, and the
-# messages about the push token and the profile collection mount.
+# Tests for the session home and the git config bla writes for a session: the
+# commit identity, the credential helper for https://github.com, the keys the
+# agent reads, and the messages about the push token and the profile collection
+# mount.
 #
 # Sources bin/bla for its functions (main is not run), so it needs no agent
 # account, no sudo and no /run/nsls2. Uses a temporary HOME, a made-up token
@@ -183,6 +184,74 @@ check '... and the token is not printed' lacks "${MSG}" "${DUMMY}"
 MSG="$(say_how_to_publish "${T}/profile" "${T}/agent" 2>&1)"
 check 'the hand-off names the pull command' contains "${MSG}" "cd ${T}/profile && git pull --ff-only"
 check 'no profile collection: no hand-off message' is "$(say_how_to_publish '' "${T}/agent" 2>&1)" ''
+
+# ── session home ────────────────────────────────────────────────────────
+
+# The agent account's passwd entry and the file system of its home are
+# stubbed, so no xfagent account is needed.
+ACCT_HOME="${T}/acct"
+FSTYPE=xfs
+getent() { printf 'xfagent:x:1:1::%s:/bin/bash\n' "${ACCT_HOME}"; }
+findmnt() { printf '%s\n' "${FSTYPE}"; }
+
+mkdir -p "${T}/run" "${ACCT_HOME}"
+H1="$(session_home alice "${T}/run")"
+check 'the home is under the account home' is "${H1}" "${ACCT_HOME}/bla/alice/home"
+check '... and is private' is "$(stat -c %a "${H1}")" 700
+check 'the same caller gets the same home again' is "$(session_home alice "${T}/run")" "${H1}"
+check 'another caller gets another home' is "$(session_home bob "${T}/run")" "${ACCT_HOME}/bla/bob/home"
+
+FSTYPE=nfs4
+MSG="$(session_home alice "${T}/run" 2>&1)"
+check 'a home on NFS is not used' contains "${MSG}" "${T}/run/alice/home"
+check '... and the reason is given' contains "${MSG}" 'safe for the session database'
+
+FSTYPE=ceph
+check 'a file system not known to be local is not used' \
+    is "$(session_home alice "${T}/run" 2> /dev/null)" "${T}/run/alice/home"
+
+FSTYPE=
+MSG="$(session_home alice "${T}/run" 2>&1)"
+check 'a file system that cannot be named is not used' contains "${MSG}" "${T}/run/alice/home"
+check '... and the reason is given' contains "${MSG}" 'unknown file system'
+
+FSTYPE=xfs
+ACCT_HOME="${T}/missing"
+check 'no account home: the fallback is used' is "$(session_home alice "${T}/run")" "${T}/run/alice/home"
+
+ACCT_HOME="${T}/link"
+ln -s "${T}/acct" "${ACCT_HOME}"
+check 'a symlinked account home is not used' is "$(session_home alice "${T}/run")" "${T}/run/alice/home"
+
+ACCT_HOME="${T}/acct2"
+mkdir -p "${ACCT_HOME}/bla/alice"
+ln -s "${T}/acct" "${ACCT_HOME}/bla/alice/home"
+fails() { ! "$@" > /dev/null 2>&1; }
+check 'a symlinked session home is refused' fails session_home alice "${T}/run"
+
+# ── rewriting the config files ──────────────────────────────────────────
+
+mkdir -p "${T}/rehome"
+write_npm_config "${T}/rehome" "${T}/cache"
+write_npm_config "${T}/rehome" "${T}/cache"
+check 'the npm config is written' contains "$(< "${T}/rehome/.npmrc")" "cache=${T}/cache/npm"
+check '... and no temporary file is left' is "$(find "${T}/rehome" -mindepth 1 -printf '%f\n')" .npmrc
+write_git_config "${T}/rehome" alice "${TOKEN}" "${T}/profile" "${T}/agent"
+write_git_config "${T}/rehome" alice "${TOKEN}" "${T}/profile" "${T}/agent"
+check 'the git config is rewritten' contains "$(< "${T}/rehome/.gitconfig")" 'caller = "alice"'
+check '... and no temporary file is left' is "$(find "${T}/rehome" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ')" '.gitconfig .npmrc '
+
+# ── options ─────────────────────────────────────────────────────────────
+
+# Run as a command, not sourced: the checks on the arguments come before
+# anything is created or sudo is asked for.
+BLA="${ROOT}/bin/bla"
+check '--continue is in the usage' contains "$("${BLA}" --help)" '[-c | --continue]'
+check '-c next to --help still prints the usage' contains "$("${BLA}" -c --help)" 'Usage:'
+check '-c is not an agent name' contains "$("${BLA}" -c nosuchagent 2>&1)" "unknown agent 'nosuchagent'"
+check '--continue after the agent name is not a stray argument' \
+    contains "$("${BLA}" nosuchagent --continue 2>&1)" "unknown agent 'nosuchagent'"
+check 'any other option is refused' contains "$("${BLA}" opencode2 --rw-path /etc 2>&1)" 'no options are accepted'
 
 # ── mount option ────────────────────────────────────────────────────────
 
