@@ -204,7 +204,12 @@ check 'another caller gets another home' is "$(session_home bob "${T}/run")" "${
 FSTYPE=nfs4
 MSG="$(session_home alice "${T}/run" 2>&1)"
 check 'a home on NFS is not used' contains "${MSG}" "${T}/run/alice/home"
-check '... and the reason is given' contains "${MSG}" 'not safe for the session database'
+check '... and the reason is given' contains "${MSG}" 'safe for the session database'
+
+FSTYPE=
+MSG="$(session_home alice "${T}/run" 2>&1)"
+check 'a file system that cannot be named is not used' contains "${MSG}" "${T}/run/alice/home"
+check '... and the reason is given' contains "${MSG}" 'unknown file system'
 
 FSTYPE=xfs
 ACCT_HOME="${T}/missing"
@@ -219,6 +224,18 @@ mkdir -p "${ACCT_HOME}/bla/alice"
 ln -s "${T}/acct" "${ACCT_HOME}/bla/alice/home"
 fails() { ! "$@" > /dev/null 2>&1; }
 check 'a symlinked session home is refused' fails session_home alice "${T}/run"
+
+# ── rewriting the config files ──────────────────────────────────────────
+
+mkdir -p "${T}/rehome"
+write_npm_config "${T}/rehome" "${T}/cache"
+write_npm_config "${T}/rehome" "${T}/cache"
+check 'the npm config is written' contains "$(< "${T}/rehome/.npmrc")" "cache=${T}/cache/npm"
+check '... and no temporary file is left' is "$(find "${T}/rehome" -mindepth 1 -printf '%f\n')" .npmrc
+write_git_config "${T}/rehome" alice "${TOKEN}" "${T}/profile" "${T}/agent"
+write_git_config "${T}/rehome" alice "${TOKEN}" "${T}/profile" "${T}/agent"
+check 'the git config is rewritten' contains "$(< "${T}/rehome/.gitconfig")" 'caller = "alice"'
+check '... and no temporary file is left' is "$(find "${T}/rehome" -mindepth 1 -printf '%f\n' | sort | tr '\n' ' ')" '.gitconfig .npmrc '
 
 # ── mount option ────────────────────────────────────────────────────────
 

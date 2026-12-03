@@ -75,7 +75,8 @@ readonly AGENT_HOME_BASE=/run/nsls2/agent/home
 #
 # Under the agent account's own home when that is a writable directory on local
 # disk, so history survives a reboot. SQLite's WAL mode is unsafe on a network
-# file system, so a home on one is not used. Otherwise under AGENT_HOME_BASE,
+# file system, so a home on one, or on one that cannot be identified, is not
+# used. Otherwise under AGENT_HOME_BASE,
 # so a host with no usable home still works and history lasts until reboot.
 readonly AGENT_SESSION_SUBDIR=bla
 readonly NETWORK_FSTYPES="nfs nfs4 cifs smb3 lustre gpfs"
@@ -147,12 +148,15 @@ reject_symlink() {
 #   Point npm at the per-caller cache. npm reads ~/.npm, which is in the
 #   session home, not with the rest of the cache. npm_config_cache in the
 #   environment does not survive the sandbox's fixed variable list, but a
-#   dotfile in $HOME is mounted.
+#   dotfile in $HOME is mounted. Written to a new file and moved into place, as
+#   is the git config: the home is kept between runs, so a second terminal can
+#   start while the first session is reading them.
 write_npm_config() {
     local agent_home="$1" cache_dir="$2"
 
     printf '# %s\ncache=%s/npm\n' "written by ${PROGRAM_NAME}" "${cache_dir}" \
-        > "${agent_home}/.npmrc" || die "cannot write '${agent_home}/.npmrc'"
+        > "${agent_home}/.npmrc.$$" || die "cannot write '${agent_home}/.npmrc'"
+    mv -f "${agent_home}/.npmrc.$$" "${agent_home}/.npmrc" || die "cannot write '${agent_home}/.npmrc'"
 }
 
 # git_config_value STRING
@@ -220,7 +224,8 @@ write_git_config() {
         if [[ -n "${profile}" ]]; then
             printf '\tprofileCollection = %s\n' "$(git_config_value "${profile}")"
         fi
-    } > "${agent_home}/.gitconfig" || die "cannot write '${agent_home}/.gitconfig'"
+    } > "${agent_home}/.gitconfig.$$" || die "cannot write '${agent_home}/.gitconfig'"
+    mv -f "${agent_home}/.gitconfig.$$" "${agent_home}/.gitconfig" || die "cannot write '${agent_home}/.gitconfig'"
 }
 
 # profile_mount_option PROFILE
@@ -339,8 +344,8 @@ session_home() {
     account_home="$(getent passwd "${AGENT_ACCOUNT}" | cut -d: -f6)"
     if [[ -n "${account_home}" && -d "${account_home}" && ! -L "${account_home}" && -w "${account_home}" ]]; then
         fstype="$(findmnt -no FSTYPE --target "${account_home}" 2> /dev/null || true)"
-        if [[ " ${NETWORK_FSTYPES} " == *" ${fstype} "* ]]; then
-            echo "${PROGRAM_NAME}: ${account_home} is on ${fstype}, not safe for the session database; keeping sessions in ${base} (lost at reboot)" >&2
+        if [[ -z "${fstype}" || " ${NETWORK_FSTYPES} " == *" ${fstype} "* ]]; then
+            echo "${PROGRAM_NAME}: ${account_home} is on ${fstype:-an unknown file system}, not known to be safe for the session database; keeping sessions in ${base} (lost at reboot)" >&2
         else
             base="${account_home}/${AGENT_SESSION_SUBDIR}"
         fi
