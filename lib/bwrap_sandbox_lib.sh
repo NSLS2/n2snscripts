@@ -4739,9 +4739,14 @@ build_git_mounts() {
 # outside the sandbox, so a program replaced there would escape it.  Project
 # work (pixi install/run/add/exec) writes to the project's .pixi and the cache
 # directory, not here; only pixi global and pixi self-update need the host.
+# --rw-path on the pixi home is the one way to make it writable.
 build_pixi_mounts() {
     if [[ -d "${PIXI_HOME_DIR}" ]]; then
-        BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        if _pixi_home_rw_requested; then
+            BWRAP_ARGS+=(--bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        else
+            BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+        fi
     fi
 
     # Pixi checks multiple config locations; bind any that exist.
@@ -5958,26 +5963,46 @@ _is_secret_env_name() {
     esac
 }
 
-# pin_pixi_home_read_only
-#   Put the read-only pixi home back on top of the mount list.  The caches
-#   mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside one of
-#   them (for example ~/.npm/pixi), or reached through a symlink, would be
-#   writable again.  A later mount covers an earlier one, so the home is mounted
-#   at its own path and at its canonical path.  Left alone when --rw-path names
-#   the pixi home.
-#
-#   Called first thing by build_binary_masks, so that it comes after every other
-#   mount and the binary masks, the very last step, still cover it.
-pin_pixi_home_read_only() {
+# _pixi_home_rw_requested
+#   Return 0 when --rw-path names the pixi home (a leading ~ is expanded as
+#   validate_extra_path does, symlinks are resolved on both sides).
+_pixi_home_rw_requested() {
     local _p _real
-    [[ -d "${PIXI_HOME_DIR}" ]] || return 0
     _real="$(readlink -f -- "${PIXI_HOME_DIR}")"
     for _p in "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
         _p="$(_expand_leading_tilde "${_p}")" || continue
         [[ "$(readlink -f -- "${_p}" 2> /dev/null)" == "${_real}" ]] && return 0
     done
-    BWRAP_ARGS+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
-    [[ "${_real}" == "${PIXI_HOME_DIR}" ]] || BWRAP_ARGS+=(--ro-bind "${_real}" "${_real}")
+    return 1
+}
+
+# pin_pixi_home_read_only
+#   Put the read-only pixi home back on top of the mount list.  The caches
+#   mounted after build_pixi_mounts are read-write, so a PIXI_HOME inside one of
+#   them (for example ~/.npm/pixi), or reached through a symlink, would be
+#   writable again.  A later mount covers an earlier one, so the home is mounted
+#   at its own path and at its canonical path, and again at every destination
+#   where a read-write bind has the pixi home, or a directory in it, as its
+#   source (for example ~/.npm that is a symlink to ~/.pixi).  Left alone when
+#   --rw-path names the pixi home.
+#
+#   Called first thing by build_binary_masks, so that it comes after every other
+#   mount and the binary masks, the very last step, still cover it.
+pin_pixi_home_read_only() {
+    local _real _i _src
+    local -a _pins=()
+    [[ -d "${PIXI_HOME_DIR}" ]] || return 0
+    ! _pixi_home_rw_requested || return 0
+    _real="$(readlink -f -- "${PIXI_HOME_DIR}")"
+    _pins+=(--ro-bind "${PIXI_HOME_DIR}" "${PIXI_HOME_DIR}")
+    [[ "${_real}" == "${PIXI_HOME_DIR}" ]] || _pins+=(--ro-bind "${_real}" "${_real}")
+    for ((_i = 0; _i + 2 < ${#BWRAP_ARGS[@]}; _i++)); do
+        [[ "${BWRAP_ARGS[_i]}" == --bind ]] || continue
+        _src="$(readlink -f -- "${BWRAP_ARGS[_i + 1]}" 2> /dev/null || true)"
+        [[ "${_src}" == "${_real}" || "${_src}" == "${_real}/"* ]] || continue
+        _pins+=(--ro-bind "${_src}" "${BWRAP_ARGS[_i + 2]}")
+    done
+    BWRAP_ARGS+=("${_pins[@]}")
 }
 
 print_dry_run() {

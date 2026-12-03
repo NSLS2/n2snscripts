@@ -387,6 +387,25 @@ real_line="$(grep -n -- "--ro-bind ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 
 check 'a symlinked pixi home: the real path is read-only after the npm mount' [ "${real_line:-0}" -gt "${npm_line:-0}" ]
 rm "${T}/home/.pixi"
 mv "${T}/home/.pixi-dir" "${T}/home/.pixi"
+# ~/.npm as a symlink to ~/.pixi: the npm mount is another way in, covered too.
+mv "${T}/home/.npm" "${T}/home/.npm-dir"
+ln -s "${T}/home/.pixi" "${T}/home/.npm"
+run --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+alias_line="$(grep -n -- "--ro-bind ${T}/home/.pixi ${T}/home/.npm " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlink to the pixi home as ~/.npm: read-only after the npm mount' [ "${alias_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.npm"
+mv "${T}/home/.npm-dir" "${T}/home/.npm"
+# --rw-path on a symlinked pixi home: writable at the configured path too.
+mv "${T}/home/.pixi" "${T}/home/.pixi-dir"
+ln -s "${T}/home/.npm/pixi" "${T}/home/.pixi"
+# shellcheck disable=SC2088  # the launcher expands the tilde, not the shell
+run -- --rw-path '~/.pixi'
+check '--rw-path on a symlinked pixi home: mounted read-write at the configured path' \
+    contains "${OUT}" "--bind ${T}/home/.pixi ${T}/home/.pixi"
+check '... and not read-only at either path' matches "$(grep -c -- "--ro-bind ${T}/home/.\(pixi\|npm/pixi\) " <<< "${OUT}")" '^0$'
+rm "${T}/home/.pixi"
+mv "${T}/home/.pixi-dir" "${T}/home/.pixi"
 # The pin must not cover the binary masks, which come last (a PIXI_HOME of /usr is accepted).
 run PIXI_HOME=/usr --
 pin_line="$(grep -n -- '--ro-bind /usr /usr ' <<< "${OUT}" | tail -1 | cut -d: -f1)"

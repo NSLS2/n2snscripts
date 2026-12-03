@@ -868,10 +868,11 @@ project's own `.pixi` directory and the cache, not to the pixi home. Only
 them on the host. When `PIXI_HOME` names another directory, only that directory
 is mounted and the default `~/.pixi` is not in the sandbox at all. The mount is
 repeated after every other read-write mount (and before the binary masks, which
-stay last), at its own path and at its real path if that differs. So a
-`PIXI_HOME` inside `~/.npm` or another cache, or a `~/.pixi` that is a symlink
-into one, stays read-only. `--rw-path` on the pixi home is the one way to make
-it writable.
+stay last), at its own path, at its real path if that differs, and at
+every place where a read-write mount has the pixi home as its source. So a
+`PIXI_HOME` inside `~/.npm` or another cache, a `~/.pixi` that is a symlink into
+one, or a `~/.npm` that is a symlink to `~/.pixi`, stays read-only. `--rw-path`
+on the pixi home is the one way to make it writable, at the path you gave.
 
 This closes the pixi home only. The working directory is read-write by design,
 and so is everything in it that the host runs later (git hooks, pixi tasks,
