@@ -871,7 +871,8 @@ repeated after every other read-write mount (and before the binary masks, which
 stay last), at its own path, at its real path if that differs, and at
 every place where a read-write mount has the pixi home as its source. So a
 `PIXI_HOME` inside `~/.npm` or another cache, a `~/.pixi` that is a symlink into
-one, or a `~/.npm` that is a symlink to `~/.pixi`, stays read-only. `--rw-path`
+one, or a `~/.npm` that is a symlink to `~/.pixi` or to a directory that holds
+it, stays read-only. `--rw-path`
 on the pixi home is the one way to make it writable, at the path you gave.
 
 This closes the pixi home only. The working directory is read-write by design,

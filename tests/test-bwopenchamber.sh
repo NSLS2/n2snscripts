@@ -396,6 +396,16 @@ alias_line="$(grep -n -- "--ro-bind ${T}/home/.pixi ${T}/home/.npm " <<< "${OUT}
 check 'a symlink to the pixi home as ~/.npm: read-only after the npm mount' [ "${alias_line:-0}" -gt "${npm_line:-0}" ]
 rm "${T}/home/.npm"
 mv "${T}/home/.npm-dir" "${T}/home/.npm"
+# ~/.npm as a symlink to a directory that holds the pixi home: covered at ~/.npm/pixi.
+mv "${T}/home/.npm" "${T}/home/.npm-dir"
+mkdir -p "${T}/parent/pixi/bin"
+ln -s "${T}/parent" "${T}/home/.npm"
+run PIXI_HOME="${T}/parent/pixi" --
+npm_line="$(grep -n -- "--bind ${T}/home/.npm " <<< "${OUT}" | head -1 | cut -d: -f1)"
+alias_line="$(grep -n -- "--ro-bind ${T}/parent/pixi ${T}/home/.npm/pixi " <<< "${OUT}" | tail -1 | cut -d: -f1)"
+check 'a symlink to a directory holding the pixi home as ~/.npm: read-only after the npm mount' [ "${alias_line:-0}" -gt "${npm_line:-0}" ]
+rm "${T}/home/.npm"
+mv "${T}/home/.npm-dir" "${T}/home/.npm"
 # --rw-path on a symlinked pixi home: writable at the configured path too.
 mv "${T}/home/.pixi" "${T}/home/.pixi-dir"
 ln -s "${T}/home/.npm/pixi" "${T}/home/.pixi"

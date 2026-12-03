@@ -5982,9 +5982,10 @@ _pixi_home_rw_requested() {
 #   them (for example ~/.npm/pixi), or reached through a symlink, would be
 #   writable again.  A later mount covers an earlier one, so the home is mounted
 #   at its own path and at its canonical path, and again at every destination
-#   where a read-write bind has the pixi home, or a directory in it, as its
-#   source (for example ~/.npm that is a symlink to ~/.pixi).  Left alone when
-#   --rw-path names the pixi home.
+#   where a read-write bind has the pixi home, a directory in it, or a
+#   directory above it as its source (for example ~/.npm that is a symlink to
+#   ~/.pixi, or to a directory that holds it).  Left alone when --rw-path names
+#   the pixi home.
 #
 #   Called first thing by build_binary_masks, so that it comes after every other
 #   mount and the binary masks, the very last step, still cover it.
@@ -5999,8 +6000,11 @@ pin_pixi_home_read_only() {
     for ((_i = 0; _i + 2 < ${#BWRAP_ARGS[@]}; _i++)); do
         [[ "${BWRAP_ARGS[_i]}" == --bind ]] || continue
         _src="$(readlink -f -- "${BWRAP_ARGS[_i + 1]}" 2> /dev/null || true)"
-        [[ "${_src}" == "${_real}" || "${_src}" == "${_real}/"* ]] || continue
-        _pins+=(--ro-bind "${_src}" "${BWRAP_ARGS[_i + 2]}")
+        if [[ "${_src}" == "${_real}" || "${_src}" == "${_real}/"* ]]; then
+            _pins+=(--ro-bind "${_src}" "${BWRAP_ARGS[_i + 2]}")
+        elif [[ "${_real}" == "${_src}/"* ]]; then
+            _pins+=(--ro-bind "${_real}" "${BWRAP_ARGS[_i + 2]}/${_real#"${_src}"/}")
+        fi
     done
     BWRAP_ARGS+=("${_pins[@]}")
 }
