@@ -105,20 +105,49 @@ adds them is only read by a login shell.
   could still read the file, as it can the other tokens, because git runs as
   the same account. That is why the token is good for at most an hour and for
   one repository; it is renewed while the session runs.
-- **`HOME`.** A directory per session, `mktemp -d` under
-  `/run/nsls2/agent/home/<caller>/`, which the `n2c_agent` role makes on the
-  tmpfs next to the tokens. The wrappers create their authoring directories
+- **`HOME`.** One directory per caller, kept between runs, so the agent's
+  conversation database (`opencode.db`, under `$HOME/.local/share/opencode2`)
+  is there next time. It was a new `mktemp -d` directory on every run, so each
+  run started with no history and left a database behind that nothing read:
+  users who closed the agent by accident lost their context.
+
+  It is `<agent account home>/bla/<caller>/home` when the account has a home
+  that is a writable directory on local disk (`/home/xfagent`, mode `0700`),
+  which survives a reboot. SQLite's WAL mode is unsafe on a network file
+  system (see [opencode2-db.md](opencode2-db.md)), so a home on NFS, CIFS,
+  Lustre or GPFS is not used. When there is no usable home the directory is
+  `/run/nsls2/agent/home/<caller>/home` instead, on the tmpfs next to the
+  tokens, and history lasts until the next reboot; the launcher says so when
+  it falls back because of a network file system. The `n2c_agent` role makes
+  the tmpfs directory; the account home is the account's ordinary home, which
+  this script does not create.
+
+  The wrappers create their authoring directories
   (`~/.config/opencode/{skills,agents,commands}`) there on the host before
-  bind-mounting them into the sandbox, so it has to exist and be writable.
+  bind-mounting them into the sandbox, so it has to exist and be writable. It
+  cannot be the caller's agent directory: a wrapper refuses to run where the
+  working directory is `$HOME` or above it, because that would mount the whole
+  home tree.
 
-  Per session, not per caller: two agents started at once would otherwise
-  race to create the same database, and one dies with a `CREATE TABLE`
-  error. It also keeps two people sharing an operator account from reading
-  each other's conversations.
+  The caller is the account that ran `bla`, not the person: usually the
+  beamline's operator account (`xf12id`, `xf08id`). Everyone who logs in as it
+  shares one history, across beamtimes, as they already share its agent
+  directory and profile collection. Nothing is deleted: the history is kept
+  until the host's disk is cleaned or, on the `/run` fallback, until reboot.
+  A caller who runs `bla` from their own login has a history of their own.
+  Each workstation has its own history, because `/home/xfagent` is local.
 
-  It cannot be the caller's agent directory: a wrapper refuses to run where
-  the working directory is `$HOME` or above it, because that would mount the
-  whole home tree.
+  Two terminals of one caller share the database, which OpenCode 2 allows on
+  one host through the guard in [opencode2-db.md](opencode2-db.md): it
+  refuses a second session while another OpenCode 2 build is running, so a
+  `bla` started after an upgrade waits until the old session has been
+  closed. Two sessions started at the same moment in a home that has no
+  database yet can still collide when it is created (`CREATE TABLE` error);
+  start the second one after the first has opened. The guard also keeps its
+  daily backups, three compressed copies, in the same home.
+
+  `bla` passes no options, so an earlier conversation is chosen inside the
+  agent; `--continue` is not available.
 - **`XDG_CACHE_HOME`.** `/run/nsls2/agent/home/<caller>/cache`, shared across
   that caller's sessions, so the ~11 MB the agent downloads on a cold start is
   not fetched again each time. It holds nothing personal, unlike the session
