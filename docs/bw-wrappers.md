@@ -1487,7 +1487,9 @@ calling program, never on a command line).
   Configuration, skills, agents and commands are shared; sessions, saved
   sign-ins (`/connect` has to be done once in the web UI too) and project
   dotfiles are not. `opencode2-db --data-dir ~/.local/share/opencode2/opencode-web`
-  looks after this database.
+  looks after this database. The guard is named after the directory as
+  given, so the two directories must be two databases: the launch is refused
+  when `opencode-web` is a symlink to `opencode` (or the reverse).
 - **Port and address.** The caller usually pins one port
   (`BWOPENCODE2_SERVE_PORTS=P-P` and `--serve-port P`), chosen free on its
   side; the launcher checks and claims it as for `--serve`. Without
