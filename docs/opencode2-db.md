@@ -78,10 +78,12 @@ directory read-write) cannot reach the locks, the backups or the flag:
 
 ```text
 ~/.local/share/opencode2/opencode               data directory (opencode.db)
-~/.local/share/opencode2/opencode-db-guard/     its guard (<data dir name>-db-guard, from the
-                                                canonical path, so an alias shares the guard;
-                                                the headless web server's database,
-                                                opencode-web, has opencode-web-db-guard)
+~/.local/share/opencode2/opencode-db-guard/     its guard (<data dir name>-db-guard, next
+                                                to the directory as given)
+~/.local/share/opencode2/opencode-web           the headless web server's database
+                                                (bwopencode2 --serve-headless)
+~/.local/share/opencode2/opencode-web-db-guard/ its guard; look after it with
+                                                opencode2-db --data-dir ~/.local/share/opencode2/opencode-web status
     guard.lock
     locks/session@<host>@<version>.lock
     locks/session@<host>@unknown-<pid>.lock     a session whose version could not be read
@@ -91,15 +93,6 @@ directory read-write) cannot reach the locks, the backups or the flag:
     backup.log                                  output of the last backup job
     CHECK-FAILED                                present only after a failed check
 ```
-
-The guard is named after the data directory's canonical path. The one case
-where a guard moves: a default data directory (`.../opencode`) that is a
-symlink had its guard next to the symlink (`opencode-db-guard` beside it)
-before this naming, and the first launch or `backup`/`restore`/`clear`/
-`rebuild` moves that guard next to the target, whatever the target is called. No other data directory ever takes a sibling
-`opencode-db-guard`: that is the terminal database's, and `opencode-web` or a
-custom directory starts with an empty guard of its own. `status` moves
-nothing.
 
 ### Daily backup
 

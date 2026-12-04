@@ -1465,7 +1465,17 @@ resolve_opencode2_paths() {
     # the web server while a terminal session runs elsewhere (or the reverse).
     # Configuration, skills and agents are shared; sessions are not.
     if [[ "${SERVE_HEADLESS}" -eq 1 ]]; then
-        OC2_DATA_SRC="${_HOME}/.local/share/opencode2/opencode-web"
+        local _web="${_HOME}/.local/share/opencode2/opencode-web"
+        # The guard is named after the directory as given, so the two
+        # directories must be two databases: a symlink from one to the other
+        # would give one database two guards, and the cross-host check would
+        # not see the other side's sessions.
+        if [[ -e "${_web}" && -e "${OC2_DATA_SRC}" ]] &&
+            [[ "$(readlink -f -- "${_web}")" == "$(readlink -f -- "${OC2_DATA_SRC}")" ]]; then
+            echo "Error: --serve-headless: ${_web} is the same directory as ${OC2_DATA_SRC}; the web server needs a database of its own (remove the link)." >&2
+            exit 1
+        fi
+        OC2_DATA_SRC="${_web}"
     fi
     OC2_CACHE_SRC="${_HOME}/.cache/opencode2/opencode"
     OC2_TUI_STATE_SRC="${_HOME}/.local/state/opencode2/opencode/latest/tui"

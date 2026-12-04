@@ -107,43 +107,10 @@ oc2db_version() {
 # directory named after it (~/.local/share/opencode2/opencode-db-guard for the
 # default data directory, opencode-web-db-guard for the headless web server's),
 # outside the mount. Each database has its own guard, so one never refuses or
-# backs up for the other. The data directory is taken by its canonical path
-# (symlinks resolved), so two names for one directory share one guard; a data
-# directory that is itself a symlink has its guard next to the target. Keep
-# in step with guard_dir in bin/opencode2-db.
+# backs up for the other. Keep in step with guard_dir in bin/opencode2-db.
 oc2db_guard_dir() {
-    local _data="${1%/}" _canon
-    _canon="$(readlink -f -- "${_data}" 2> /dev/null)" || _canon="${_data}"
-    [[ -n "${_canon}" ]] || _canon="${_data}"
-    printf '%s/%s-db-guard' "$(dirname -- "${_canon}")" "$(basename -- "${_canon}")"
-}
-
-# oc2db_migrate_guard DATA
-#   Before guards were named after the data directory, the guard of the
-#   default directory ~/.local/share/opencode2/opencode was its sibling
-#   opencode-db-guard. That is still its name, except when the default
-#   directory is a symlink: the guard then belongs next to the target. In
-#   that one case, and only when the canonical guard does not exist yet, the
-#   old guard is moved there, so its session locks (a rename keeps held
-#   flocks valid), damage flag and backups stay in force.
-#
-#   A sibling opencode-db-guard is never touched for any other data
-#   directory: it is the terminal database's guard, and opencode-web (the
-#   headless web server) or a custom directory next to it must start with a
-#   guard of its own, or it would take over the terminal's locks and backups
-#   and leave the terminal database unguarded. Keep in step with guard_dir in
-#   bin/opencode2-db.
-oc2db_migrate_guard() {
-    local _data="${1%/}" _legacy _new
-    # The path as given decides whose guard the sibling is: only the default
-    # directory's. Where the symlink points (any name) does not matter.
-    [[ "$(basename -- "${_data}")" == opencode ]] || return 0
-    _new="$(oc2db_guard_dir "${_data}")"
-    [[ -e "${_new}" ]] && return 0
-    _legacy="$(dirname -- "${_data}")/opencode-db-guard"
-    [[ "${_legacy}" == "${_new}" ]] && return 0
-    [[ -d "${_legacy}" && ! -L "${_legacy}" ]] || return 0
-    mv -n -- "${_legacy}" "${_new}" 2> /dev/null || true
+    local _data="${1%/}"
+    printf '%s/%s-db-guard' "$(dirname -- "${_data}")" "$(basename -- "${_data}")"
 }
 
 # "<dev>:<inode>" of a file or of what a /proc/PID/exe link points at.
@@ -323,7 +290,6 @@ oc2db_guard() {
         return 0
     fi
 
-    oc2db_migrate_guard "${_data}"
     _gdir="$(oc2db_guard_dir "${_data}")"
     _locks="${_gdir}/locks"
     if ! (umask 077 && mkdir -p "${_gdir}" "${_locks}") 2> /dev/null; then

@@ -184,6 +184,13 @@ run -- --serve
 check 'a plain --serve still succeeds next to --serve-headless' rc_is 0
 check '... and runs the wrapper' contains "${OUT}" 'random full'
 
+mkdir -p "${T}/home/.local/share/opencode2/opencode"
+ln -s opencode "${T}/home/.local/share/opencode2/opencode-web"
+run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless
+check 'opencode-web as a symlink to the terminal directory is refused' rc_is 1
+check '... and says why' contains "${ERR}" 'is the same directory as'
+rm "${T}/home/.local/share/opencode2/opencode-web"
+
 run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless --serve-open
 check '--serve-headless with --serve-open is refused' rc_is 1
 check '... and says why' contains "${ERR}" 'cannot be combined with --serve-open'
