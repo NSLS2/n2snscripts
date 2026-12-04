@@ -89,21 +89,36 @@ def log_syslog(message: str) -> None:
 
 
 def guard_dir(data_dir: Path) -> Path:
-    # One guard per database, named after the data directory, by its canonical
-    # path so that two names for one directory share one guard (keep in step
-    # with oc2db_guard_dir in lib/opencode2-db-lock.sh). A guard made by an
-    # earlier version next to the path as given is moved to the canonical place
-    # once, so its locks, damage flag and backups stay in force (a rename keeps
-    # held flocks valid).
+    """One guard per database, named after the data directory by its canonical
+    path, so that two names for one directory share one guard. Keep in step
+    with oc2db_guard_dir in lib/opencode2-db-lock.sh."""
     canon = data_dir.resolve()
-    new = canon.parent / (canon.name + "-db-guard")
+    return canon.parent / (canon.name + "-db-guard")
+
+
+def migrate_guard(data_dir: Path) -> None:
+    """Move the guard of a symlinked default data directory to its canonical
+    place, once. Before guards were named after the data directory, the guard
+    of ~/.local/share/opencode2/opencode was its sibling opencode-db-guard,
+    which is still its name unless the directory is a symlink; then the guard
+    belongs next to the target. For any other data directory (opencode-web,
+    a custom one) a sibling opencode-db-guard is the terminal database's and
+    is never touched. Keep in step with oc2db_migrate_guard in
+    lib/opencode2-db-lock.sh. Only the commands that change state call this;
+    status is read-only."""
+    if data_dir.name != "opencode":
+        return
+    canon = data_dir.resolve()
+    if canon.name != "opencode":
+        return
+    new = guard_dir(data_dir)
     legacy = data_dir.parent / "opencode-db-guard"
-    if not new.exists() and legacy != new and legacy.is_dir() and not legacy.is_symlink():
-        try:
-            legacy.rename(new)
-        except OSError:
-            pass
-    return new
+    if new.exists() or legacy == new or not legacy.is_dir() or legacy.is_symlink():
+        return
+    try:
+        legacy.rename(new)
+    except OSError:
+        pass
 
 
 def default_data_dir() -> Path:
@@ -269,6 +284,7 @@ def write_flag(gdir: Path, lines: List[str]) -> None:
 
 
 def cmd_backup(data_dir: Path, args: argparse.Namespace) -> int:
+    migrate_guard(data_dir)
     gdir = guard_dir(data_dir)
     bdir = gdir / "backups"
     bdir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -445,6 +461,7 @@ def confirm(question: str, assume_yes: bool) -> None:
 
 
 def cmd_restore(data_dir: Path, args: argparse.Namespace) -> int:
+    migrate_guard(data_dir)
     gdir = guard_dir(data_dir)
     if args.backup:
         chosen = Path(args.backup)
@@ -486,6 +503,7 @@ def cmd_restore(data_dir: Path, args: argparse.Namespace) -> int:
 
 
 def cmd_clear(data_dir: Path, args: argparse.Namespace) -> int:
+    migrate_guard(data_dir)
     gdir = guard_dir(data_dir)
     with exclusive(gdir):
         flag = gdir / FLAG_NAME
@@ -588,6 +606,7 @@ def new_rebuilt_path(data_dir: Path) -> Path:
 
 
 def cmd_rebuild(data_dir: Path, args: argparse.Namespace) -> int:
+    migrate_guard(data_dir)
     gdir = guard_dir(data_dir)
     if not (data_dir / DB_NAME).exists():
         raise ToolError("no database at %s" % (data_dir / DB_NAME))

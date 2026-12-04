@@ -621,6 +621,45 @@ check "... and the legacy place is empty" [ ! -e "${T}/legacy/share/opencode-db-
 mkdir -p "${T}/legacy/share/opencode-db-guard"
 oc2db_migrate_guard "${T}/legacy/share/opencode"
 check "nothing moves when both exist" [ -d "${T}/legacy/share/opencode-db-guard" ]
+mkdir -p "${T}/legacy2/share" "${T}/legacy2/target/opencode"
+: > "${T}/legacy2/target/opencode/opencode.db"
+ln -s "${T}/legacy2/target/opencode" "${T}/legacy2/share/opencode"
+mkdir -p "${T}/legacy2/share/opencode-db-guard"
+: > "${T}/legacy2/share/opencode-db-guard/CHECK-FAILED"
+"${TOOL}" --data-dir "${T}/legacy2/share/opencode" status > /dev/null 2>&1 || true
+check "opencode2-db status moves no guard (read-only)" [ -e "${T}/legacy2/share/opencode-db-guard/CHECK-FAILED" ]
+"${TOOL}" --data-dir "${T}/legacy2/share/opencode" backup --if-due > /dev/null 2>&1 || true
+check "opencode2-db backup moves the symlinked default directory's guard" [ -e "${C}/legacy2/target/opencode-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/legacy2/share/opencode-db-guard" ]
+
+# The terminal database's guard next to opencode-web (the headless web
+# server's directory, a sibling) is never taken over: the web database gets an
+# empty guard of its own and the terminal guard keeps its locks, damage flag
+# and backups. Checked for the library and for opencode2-db, including the
+# read-only status.
+mkdir -p "${T}/coexist/opencode" "${T}/coexist/opencode-web"
+: > "${T}/coexist/opencode/opencode.db"
+: > "${T}/coexist/opencode-web/opencode.db"
+mkdir -p "${T}/coexist/opencode-db-guard/locks" "${T}/coexist/opencode-db-guard/backups"
+: > "${T}/coexist/opencode-db-guard/locks/session@otherhost@2.3.0.lock"
+: > "${T}/coexist/opencode-db-guard/backups/opencode-20261101T000000Z.db.gz"
+: > "${T}/coexist/opencode-db-guard/CHECK-FAILED"
+oc2db_migrate_guard "${T}/coexist/opencode-web"
+check "no migration for opencode-web: the terminal guard stays" [ -e "${T}/coexist/opencode-db-guard/CHECK-FAILED" ]
+check "... and no web guard is made by it" [ ! -e "${T}/coexist/opencode-web-db-guard" ]
+OUT="$(run_guard "${T}/coexist/opencode-web")"
+check "the web database's guard passes (nothing held)" contains "${OUT}" "rc=0"
+check "... with no lock from the terminal guard" bash -c '! compgen -G "$1/coexist/opencode-web-db-guard/locks/session@otherhost*" > /dev/null' _ "${T}"
+check "... the terminal lock is still where it was" [ -e "${T}/coexist/opencode-db-guard/locks/session@otherhost@2.3.0.lock" ]
+check "... as are its backup and damage flag" [ -e "${T}/coexist/opencode-db-guard/backups/opencode-20261101T000000Z.db.gz" ] && [ -e "${T}/coexist/opencode-db-guard/CHECK-FAILED" ]
+"${TOOL}" --data-dir "${T}/coexist/opencode-web" status > /dev/null 2>&1 || true
+check "opencode2-db status on opencode-web moves nothing" [ -e "${T}/coexist/opencode-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/coexist/opencode-web-db-guard/CHECK-FAILED" ]
+"${TOOL}" --data-dir "${T}/coexist/opencode-web" backup --if-due > /dev/null 2>&1 || true
+check "opencode2-db backup on opencode-web moves nothing either" [ -e "${T}/coexist/opencode-db-guard/locks/session@otherhost@2.3.0.lock" ] && [ ! -e "${T}/coexist/opencode-web-db-guard/CHECK-FAILED" ]
+# A custom sibling directory is no different.
+mkdir -p "${T}/coexist/mine"
+: > "${T}/coexist/mine/opencode.db"
+oc2db_migrate_guard "${T}/coexist/mine"
+check "no migration for a custom sibling directory" [ -e "${T}/coexist/opencode-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/coexist/mine-db-guard" ]
 
 check "opencode2-db agrees with the shell library" python3 - "${T}/ident/alias" "${TOOL}" << 'EOF'
 import importlib.machinery, importlib.util, sys

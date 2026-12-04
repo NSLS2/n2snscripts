@@ -119,15 +119,25 @@ oc2db_guard_dir() {
 }
 
 # oc2db_migrate_guard DATA
-#   A guard made by an earlier version lives next to the path as given
-#   (~/.local/share/opencode2/opencode-db-guard, whatever the data directory
-#   is called or points to). When the canonical guard does not exist yet and
-#   such a guard does, it is moved there, so its session locks, damage flag
-#   and backups stay in force. A rename keeps held flocks valid (the lock
-#   files keep their inodes). Nothing is moved when both exist. Keep in step
-#   with migrate_guard in bin/opencode2-db.
+#   Before guards were named after the data directory, the guard of the
+#   default directory ~/.local/share/opencode2/opencode was its sibling
+#   opencode-db-guard. That is still its name, except when the default
+#   directory is a symlink: the guard then belongs next to the target. In
+#   that one case, and only when the canonical guard does not exist yet, the
+#   old guard is moved there, so its session locks (a rename keeps held
+#   flocks valid), damage flag and backups stay in force.
+#
+#   A sibling opencode-db-guard is never touched for any other data
+#   directory: it is the terminal database's guard, and opencode-web (the
+#   headless web server) or a custom directory next to it must start with a
+#   guard of its own, or it would take over the terminal's locks and backups
+#   and leave the terminal database unguarded. Keep in step with guard_dir in
+#   bin/opencode2-db.
 oc2db_migrate_guard() {
-    local _data="${1%/}" _legacy _new
+    local _data="${1%/}" _legacy _new _canon
+    [[ "$(basename -- "${_data}")" == opencode ]] || return 0
+    _canon="$(readlink -f -- "${_data}" 2> /dev/null)" || return 0
+    [[ "$(basename -- "${_canon}")" == opencode ]] || return 0
     _new="$(oc2db_guard_dir "${_data}")"
     [[ -e "${_new}" ]] && return 0
     _legacy="$(dirname -- "${_data}")/opencode-db-guard"
