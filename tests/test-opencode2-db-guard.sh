@@ -655,6 +655,23 @@ check "... as are its backup and damage flag" [ -e "${T}/coexist/opencode-db-gua
 check "opencode2-db status on opencode-web moves nothing" [ -e "${T}/coexist/opencode-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/coexist/opencode-web-db-guard/CHECK-FAILED" ]
 "${TOOL}" --data-dir "${T}/coexist/opencode-web" backup --if-due > /dev/null 2>&1 || true
 check "opencode2-db backup on opencode-web moves nothing either" [ -e "${T}/coexist/opencode-db-guard/locks/session@otherhost@2.3.0.lock" ] && [ ! -e "${T}/coexist/opencode-web-db-guard/CHECK-FAILED" ]
+# The default directory may point at a target of any name: its guard still
+# moves next to the target, under that target's name.
+mkdir -p "${T}/legacy3/share" "${T}/legacy3/oc2-data"
+: > "${T}/legacy3/oc2-data/opencode.db"
+ln -s "${T}/legacy3/oc2-data" "${T}/legacy3/share/opencode"
+mkdir -p "${T}/legacy3/share/opencode-db-guard"
+: > "${T}/legacy3/share/opencode-db-guard/CHECK-FAILED"
+oc2db_migrate_guard "${T}/legacy3/share/opencode"
+check "a default directory linked to a differently named target still migrates" [ -e "${C}/legacy3/oc2-data-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/legacy3/share/opencode-db-guard" ]
+mkdir -p "${T}/legacy4/share" "${T}/legacy4/oc2-data"
+: > "${T}/legacy4/oc2-data/opencode.db"
+ln -s "${T}/legacy4/oc2-data" "${T}/legacy4/share/opencode"
+mkdir -p "${T}/legacy4/share/opencode-db-guard"
+: > "${T}/legacy4/share/opencode-db-guard/CHECK-FAILED"
+"${TOOL}" --data-dir "${T}/legacy4/share/opencode" backup --if-due > /dev/null 2>&1 || true
+check "... through opencode2-db too" [ -e "${C}/legacy4/oc2-data-db-guard/CHECK-FAILED" ] && [ ! -e "${T}/legacy4/share/opencode-db-guard" ]
+
 # A custom sibling directory is no different.
 mkdir -p "${T}/coexist/mine"
 : > "${T}/coexist/mine/opencode.db"

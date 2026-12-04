@@ -106,10 +106,9 @@ def migrate_guard(data_dir: Path) -> None:
     is never touched. Keep in step with oc2db_migrate_guard in
     lib/opencode2-db-lock.sh. Only the commands that change state call this;
     status is read-only."""
+    # The path as given decides whose guard the sibling is: only the default
+    # directory's. Where the symlink points (any name) does not matter.
     if data_dir.name != "opencode":
-        return
-    canon = data_dir.resolve()
-    if canon.name != "opencode":
         return
     new = guard_dir(data_dir)
     legacy = data_dir.parent / "opencode-db-guard"

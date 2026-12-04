@@ -134,10 +134,10 @@ oc2db_guard_dir() {
 #   and leave the terminal database unguarded. Keep in step with guard_dir in
 #   bin/opencode2-db.
 oc2db_migrate_guard() {
-    local _data="${1%/}" _legacy _new _canon
+    local _data="${1%/}" _legacy _new
+    # The path as given decides whose guard the sibling is: only the default
+    # directory's. Where the symlink points (any name) does not matter.
     [[ "$(basename -- "${_data}")" == opencode ]] || return 0
-    _canon="$(readlink -f -- "${_data}" 2> /dev/null)" || return 0
-    [[ "$(basename -- "${_canon}")" == opencode ]] || return 0
     _new="$(oc2db_guard_dir "${_data}")"
     [[ -e "${_new}" ]] && return 0
     _legacy="$(dirname -- "${_data}")/opencode-db-guard"

@@ -93,10 +93,10 @@ directory read-write) cannot reach the locks, the backups or the flag:
 ```
 
 The guard is named after the data directory's canonical path. The one case
-where a guard moves: a default data directory that is a symlink had its
-guard next to the symlink (`opencode-db-guard` beside it) before this naming,
-and the first launch or `backup`/`restore`/`clear`/`rebuild` moves that guard
-next to the target. No other data directory ever takes a sibling
+where a guard moves: a default data directory (`.../opencode`) that is a
+symlink had its guard next to the symlink (`opencode-db-guard` beside it)
+before this naming, and the first launch or `backup`/`restore`/`clear`/
+`rebuild` moves that guard next to the target, whatever the target is called. No other data directory ever takes a sibling
 `opencode-db-guard`: that is the terminal database's, and `opencode-web` or a
 custom directory starts with an empty guard of its own. `status` moves
 nothing.
