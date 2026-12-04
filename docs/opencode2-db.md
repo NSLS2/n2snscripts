@@ -78,7 +78,12 @@ directory read-write) cannot reach the locks, the backups or the flag:
 
 ```text
 ~/.local/share/opencode2/opencode               data directory (opencode.db)
-~/.local/share/opencode2/opencode-db-guard/
+~/.local/share/opencode2/opencode-db-guard/     its guard (<data dir name>-db-guard, next
+                                                to the directory as given)
+~/.local/share/opencode2/opencode-web           the headless web server's database
+                                                (bwopencode2 --serve-headless)
+~/.local/share/opencode2/opencode-web-db-guard/ its guard; look after it with
+                                                opencode2-db --data-dir ~/.local/share/opencode2/opencode-web status
     guard.lock
     locks/session@<host>@<version>.lock
     locks/session@<host>@unknown-<pid>.lock     a session whose version could not be read

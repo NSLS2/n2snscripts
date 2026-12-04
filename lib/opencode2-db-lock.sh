@@ -104,10 +104,13 @@ oc2db_version() {
 }
 
 # Directory for locks, backups and the damage flag: a sibling of the data
-# directory (~/.local/share/opencode2/opencode-db-guard), outside the mount.
+# directory named after it (~/.local/share/opencode2/opencode-db-guard for the
+# default data directory, opencode-web-db-guard for the headless web server's),
+# outside the mount. Each database has its own guard, so one never refuses or
+# backs up for the other. Keep in step with guard_dir in bin/opencode2-db.
 oc2db_guard_dir() {
     local _data="${1%/}"
-    printf '%s/opencode-db-guard' "$(dirname -- "${_data}")"
+    printf '%s/%s-db-guard' "$(dirname -- "${_data}")" "$(basename -- "${_data}")"
 }
 
 # "<dev>:<inode>" of a file or of what a /proc/PID/exe link points at.

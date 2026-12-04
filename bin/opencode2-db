@@ -89,7 +89,9 @@ def log_syslog(message: str) -> None:
 
 
 def guard_dir(data_dir: Path) -> Path:
-    return data_dir.parent / "opencode-db-guard"
+    # One guard per database, named after the data directory (keep in step with
+    # oc2db_guard_dir in lib/opencode2-db-lock.sh).
+    return data_dir.parent / (data_dir.name + "-db-guard")
 
 
 def default_data_dir() -> Path:
