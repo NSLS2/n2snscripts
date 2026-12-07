@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Tests for --profile (load_profile and lib/bwrap_profile.py): the start
+# directory, the extra paths, the older "dirs" form, and the errors.
+#
+# Sources the library, so it needs no sandbox and no bwrap.  Needs bash 4.4
+# or newer and python3.
+# Run on any host:  tests/test-profile.sh
+
+set -uo pipefail
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# shellcheck source=../lib/bwrap_sandbox_lib.sh
+source "${ROOT}/lib/bwrap_sandbox_lib.sh"
+set +o errexit
+
+PASS=0
+FAIL=0
+check() { # check DESCRIPTION CONDITION-COMMAND...
+    local _desc="$1"
+    shift
+    if "$@"; then
+        PASS=$((PASS + 1))
+        printf 'ok    %s\n' "${_desc}"
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL  %s\n' "${_desc}"
+    fi
+}
+
+# A home of its own beside the checkout (see test-blocked-paths.sh for why not /tmp).
+_T="$(mktemp -d "${ROOT}/.profile-test.XXXXXX")"
+_T="$(readlink -f "${_T}")"
+trap 'rm -rf "${_T}"' EXIT
+export HOME="${_T}" XDG_CONFIG_HOME="${_T}/.config" \
+    XDG_DATA_HOME="${_T}/.local/share" XDG_RUNTIME_DIR="${_T}/run"
+mkdir -p "${_T}/.config" "${_T}/.ssh" "${_T}/work/sub" "${_T}/data" "${_T}/scratch"
+SETTINGS="${_T}/.config/n2snassistant.json"
+
+# load NAME: run load_profile in a subshell and print the working directory
+# and the extra paths, one per line; the exit code and stderr are load_profile's.
+load() (
+    EXTRA_RO_PATHS=(/given/ro)
+    EXTRA_RW_PATHS=()
+    cd / && load_profile "$1" || exit
+    printf 'cwd=%s\n' "$(pwd -P)"
+    printf 'ro=%s\n' "${EXTRA_RO_PATHS[@]}"
+    printf 'rw=%s\n' "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"
+)
+has() { [[ "$1" == *"$2"* ]]; }
+
+cat > "${SETTINGS}" << 'EOF'
+{
+  "default": "xpd",
+  "profiles": {
+    "xpd": {"dir": "~/work", "ro": ["~/data", "/usr/share"], "rw": ["~/scratch"]},
+    "bare": {},
+    "secret": {"ro": ["~/.ssh"]},
+    "missing": {"dir": "~/nowhere"},
+    "badro": {"ro": "~/data"}
+  }
+}
+EOF
+
+out="$(load xpd 2>&1)"
+check 'dir is the working directory' has "${out}" "cwd=${_T}/work"
+check 'ro paths are added after the ones given' has "${out}" $'ro=/given/ro\nro=~/data\nro=/usr/share'
+check 'rw paths are added' has "${out}" "rw=~/scratch"
+
+out="$(load bare 2>&1)"
+check 'a profile without dir stays where it is' has "${out}" "cwd=/"
+
+out="$(load nosuch 2>&1)"
+check 'an unknown profile fails' test $? -ne 0
+check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, secret, xpd)"
+
+out="$(load missing 2>&1)"
+check 'a dir that does not exist fails' test $? -ne 0
+check '... and says which' has "${out}" "cannot change to '${_T}/nowhere'"
+
+out="$(load badro 2>&1)"
+check 'ro that is not a list fails' test $? -ne 0
+check '... and says why' has "${out}" "'ro' must be a list of paths"
+
+# A profile path gets the --ro-path checks when the mounts are built.
+mount_profile() (
+    EXTRA_RO_PATHS=()
+    EXTRA_RW_PATHS=()
+    # shellcheck disable=SC2034  # read by build_extra_path_mounts
+    BWRAP_ARGS=()
+    load_profile "$1"
+    resolve_common_paths
+    build_extra_path_mounts
+)
+out="$(mount_profile secret 2>&1)"
+check 'a blocked path in a profile is refused' test $? -ne 0
+check '... by the blocked list' has "${out}" "is inside the blocked path"
+
+printf '{"dirs": ["~/work", "~/data/"]}' > "${SETTINGS}"
+out="$(load work 2>&1)"
+check 'the older dirs form gives a profile per directory' has "${out}" "cwd=${_T}/work"
+out="$(load data 2>&1)"
+check '... named after its last part, trailing / or not' has "${out}" "cwd=${_T}/data"
+
+printf '{"cwd": "~/work"}' > "${SETTINGS}"
+out="$(load work 2>&1)"
+check 'the older cwd form works' has "${out}" "cwd=${_T}/work"
+
+printf '{"profiles": ' > "${SETTINGS}"
+out="$(load xpd 2>&1)"
+check 'a file that is not JSON fails' test $? -ne 0
+check '... and names the file' has "${out}" "${SETTINGS}:"
+
+rm -f "${SETTINGS}"
+out="$(load xpd 2>&1)"
+check 'no settings file fails' test $? -ne 0
+check '... and says so' has "${out}" "No such file or directory"
+
+printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" -eq 0 ]]

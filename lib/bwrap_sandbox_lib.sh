@@ -1468,6 +1468,44 @@ validate_extra_path() {
     echo "${canon}"
 }
 
+# ── Profiles (--profile) ─────────────────────────────────────────
+
+_PROFILE_HELPER="${BASH_SOURCE[0]%/*}/bwrap_profile.py"
+
+# load_profile NAME
+#   Apply the profile NAME from ~/.config/n2snassistant.json, the settings
+#   file n2snassistant reads (format in lib/bwrap_profile.py): change to its
+#   "dir", if it has one, and add its "ro" and "rw" paths to EXTRA_RO_PATHS and
+#   EXTRA_RW_PATHS, where they get the same checks as --ro-path and --rw-path.
+#   Called from parse_wrapper_args, before resolve_common_paths reads the
+#   working directory.  The order of the options does not matter: a nested
+#   --ro-path or --rw-path overrides a profile path either way.
+load_profile() {
+    local _name="$1" _file="${HOME}/.config/n2snassistant.json" _py _f _dir="" _i
+    local -a _fields=()
+    _py="$(_net_python)"
+    if [[ -z "${_py}" ]]; then
+        echo "Error: --profile needs python3 (or /usr/libexec/platform-python)." >&2
+        exit 1
+    fi
+    while IFS= read -r -d '' _f; do
+        _fields+=("${_f}")
+    done < <("${_py}" "${_PROFILE_HELPER}" "${_file}" "${_name}")
+    # The helper prints "ok" last only on success; its error is already on stderr.
+    [[ "${_fields[*]+x}" && "${_fields[-1]}" == "ok" ]] || exit 1
+    for ((_i = 0; _i < ${#_fields[@]} - 1; _i += 2)); do
+        case "${_fields[_i]}" in
+            dir) _dir="${_fields[_i + 1]}" ;;
+            ro) EXTRA_RO_PATHS+=("${_fields[_i + 1]}") ;;
+            rw) EXTRA_RW_PATHS+=("${_fields[_i + 1]}") ;;
+        esac
+    done
+    if [[ -n "${_dir}" ]] && ! cd -- "${_dir}" 2> /dev/null; then
+        echo "Error: --profile ${_name}: cannot change to '${_dir}'." >&2
+        exit 1
+    fi
+}
+
 # ── Extra user path mounts ───────────────────────────────────────
 
 # build_extra_path_mounts

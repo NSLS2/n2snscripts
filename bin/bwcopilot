@@ -58,6 +58,9 @@
 #   --n2c-token NAME  Mount the N2C access token NAME read-only (for NSLS-II API
 #                   skills).  May be repeated; `all` mounts every token present.
 #                   Off by default.  The refresh token is never mounted.
+#   --profile NAME  Start as profile NAME of ~/.config/n2snassistant.json: change
+#                   to its "dir" and mount its "ro" and "rw" paths as with
+#                   --ro-path and --rw-path (see docs/bw-wrappers.md, Profiles).
 #   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated to
 #                   accumulate multiple paths.  Dangerous paths are blocked:
 #                   $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube,
@@ -204,6 +207,14 @@ parse_wrapper_args() {
                 net_set_backend "$2"
                 shift 2
                 ;;
+            --profile)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --profile requires a profile name." >&2
+                    exit 1
+                fi
+                load_profile "$2"
+                shift 2
+                ;;
             --ro-path)
                 if [[ $# -lt 2 ]]; then
                     echo "Error: --ro-path requires a path argument." >&2
@@ -263,6 +274,9 @@ Wrapper options (consumed before copilot sees the command line):
                   asked for.  Tokens are written on the host by `n2c-token`
                   (run `n2c-token login` first); the refresh token is never
                   mounted.  A missing token only warns.
+  --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
+                  "dir" and mount its "ro" and "rw" paths as with --ro-path and
+                  --rw-path (which may be given as well).
   --ro-path PATH  Mount PATH (file or directory) read-only into the sandbox.
                   May be repeated to accumulate multiple extra paths.
                   Blocked: $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws,
