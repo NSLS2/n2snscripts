@@ -152,27 +152,28 @@ and in the assistant:
 ```json
 {
   "profiles": {
-    "projects": {"dir": "~/Projects"},
-    "xpd": {
-      "dir": "~/assistant/xpd",
-      "ro": ["/nsls2/data/xpd/proposals"],
-      "rw": ["~/scratch/xpd"]
+    "myprofile1": {"dir": "~/myproject1"},
+    "myprofile2": {
+      "dir": "~/myproject2",
+      "ro": ["~/myreadonlydir"],
+      "rw": ["~/mywritabledir"]
     }
   }
 }
 ```
 
-`bwopencode2 --profile xpd` changes to `~/assistant/xpd` and mounts the `ro`
+`bwopencode2 --profile myprofile2` changes to `~/myproject2` and mounts the `ro`
 paths as `--ro-path` and the `rw` paths as `--rw-path` would, with the same
 checks (blocked paths, a path given both ways). Every key is optional: without
-`dir` the sandbox starts where you are. `--ro-path` and `--rw-path` may be
+`dir` the sandbox starts where you are. As with `--ro-path`, list only narrow
+paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path` may be
 given as well, in any order, and nest with the profile's paths as described
 above. The start directory is then checked like any other (not `$HOME`,
 mounted read-write, the whole repository when it is inside one).
 
-A file in the older form, `{"dirs": ["~/Projects", "~/assistant"]}` (or
+A file in the older form, `{"dirs": ["~/myproject1", "~/myproject2"]}` (or
 `{"cwd": "..."}`), gives one profile per directory, named after its last part
-(`Projects`, `assistant`). Keys other than these are ignored. The file is read
+(`myproject1`, `myproject2`). Keys other than these are ignored. The file is read
 by `lib/bwrap_profile.py`, which needs `python3` (or RHEL 8's
 `platform-python`), as the private network does.
 

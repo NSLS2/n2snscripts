@@ -7,9 +7,10 @@ Python 3.6 (RHEL 8 platform-python) and later.
 
 The file is the one n2snassistant reads, ~/.config/n2snassistant.json:
 
-    {"profiles": {"xpd": {"dir": "~/assistant/xpd",
-                          "ro": ["/nsls2/data/xpd/proposals"],
-                          "rw": ["~/scratch/xpd"]}}}
+    {"profiles": {"myprofile1": {"dir": "~/myproject1"},
+                  "myprofile2": {"dir": "~/myproject2",
+                                 "ro": ["~/myreadonlydir"],
+                                 "rw": ["~/mywritabledir"]}}}
 
 Every key of a profile is optional.  A file in the older form
 ({"dirs": [...]} or {"cwd": "..."}) gives one profile per directory, named
