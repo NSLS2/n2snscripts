@@ -81,7 +81,7 @@ def main(argv):
     else:
         sys.stdout.write("".join(field + "\0" for field in out))
         return 0
-    sys.stderr.write("Error: --profile %s: %s: %s.\n" % (name, file, reason))
+    sys.stderr.write("Error: profile '%s': %s: %s.\n" % (name, file, reason))
     return 1
 
 

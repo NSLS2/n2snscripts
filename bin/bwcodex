@@ -95,9 +95,12 @@
 #   --n2c-token NAME  Mount the N2C access token NAME read-only (for NSLS-II API
 #                   skills).  May be repeated; `all` mounts every token present.
 #                   Off by default.  The refresh token is never mounted.
-#   --profile NAME  Start as profile NAME of ~/.config/n2snassistant.json: change
+#   --bwprofile NAME
+#                   Start as profile NAME of ~/.config/n2snassistant.json: change
 #                   to its "dir" and mount its "ro" and "rw" paths as with
 #                   --ro-path and --rw-path (see docs/bw-wrappers.md, Profiles).
+#                   The other launchers call it --profile; here that is Codex's
+#                   own option (-p, --profile) and is passed to codex.
 #   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated to
 #                   accumulate multiple paths.  Dangerous paths are blocked:
 #                   $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube,
@@ -254,9 +257,9 @@ parse_wrapper_args() {
                 net_set_backend "$2"
                 shift 2
                 ;;
-            --profile)
+            --bwprofile)
                 if [[ $# -lt 2 ]]; then
-                    echo "Error: --profile requires a profile name." >&2
+                    echo "Error: --bwprofile requires a profile name." >&2
                     exit 1
                 fi
                 load_profile "$2"
@@ -334,9 +337,12 @@ Wrapper options (consumed before codex sees the command line):
                   mounted.  A missing token only warns.
                   The `aifapim` token is added to whatever you ask for, when its
                   file exists (see below).
-  --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
+  --bwprofile NAME
+                  Use profile NAME of ~/.config/n2snassistant.json: start in its
                   "dir" and mount its "ro" and "rw" paths as with --ro-path and
-                  --rw-path (which may be given as well).
+                  --rw-path (which may be given as well).  The other launchers
+                  call it --profile; here --profile (-p) is Codex's own option
+                  and is passed to codex.
   --ro-path PATH  Mount PATH (file or directory) read-only into the sandbox.
                   May be repeated to accumulate multiple extra paths.
                   Blocked: $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws,

@@ -1477,15 +1477,16 @@ _PROFILE_HELPER="${BASH_SOURCE[0]%/*}/bwrap_profile.py"
 #   file n2snassistant reads (format in lib/bwrap_profile.py): change to its
 #   "dir", if it has one, and add its "ro" and "rw" paths to EXTRA_RO_PATHS and
 #   EXTRA_RW_PATHS, where they get the same checks as --ro-path and --rw-path.
-#   Called from parse_wrapper_args, before resolve_common_paths reads the
-#   working directory.  The order of the options does not matter: a nested
-#   --ro-path or --rw-path overrides a profile path either way.
+#   Called from parse_wrapper_args (--profile, in bwcodex --bwprofile), before
+#   resolve_common_paths reads the working directory.  The order of the
+#   options does not matter: a nested --ro-path or --rw-path overrides a
+#   profile path either way.
 load_profile() {
     local _name="$1" _file="${HOME}/.config/n2snassistant.json" _py _f _dir="" _i
     local -a _fields=()
     _py="$(_net_python)"
     if [[ -z "${_py}" ]]; then
-        echo "Error: --profile needs python3 (or /usr/libexec/platform-python)." >&2
+        echo "Error: a profile needs python3 (or /usr/libexec/platform-python)." >&2
         exit 1
     fi
     while IFS= read -r -d '' _f; do
@@ -1501,7 +1502,7 @@ load_profile() {
         esac
     done
     if [[ -n "${_dir}" ]] && ! cd -- "${_dir}" 2> /dev/null; then
-        echo "Error: --profile ${_name}: cannot change to '${_dir}'." >&2
+        echo "Error: profile '${_name}': cannot change to '${_dir}'." >&2
         exit 1
     fi
 }

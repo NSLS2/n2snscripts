@@ -105,7 +105,7 @@ Every `bw*` wrapper accepts these options:
 | `--new-session` | Force `bwrap --new-session` (stricter isolation; breaks SIGWINCH) |
 | `--ro-path PATH` | Read-only mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
 | `--rw-path PATH` | Read-write mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
-| `--profile NAME` | Start in the directory of profile `NAME` and mount its read-only and read-write paths. See [Profiles](#profiles) |
+| `--profile NAME` | Start in the directory of profile `NAME` and mount its read-only and read-write paths. In `bwcodex` it is `--bwprofile NAME`, because `--profile` is Codex's own option. See [Profiles](#profiles) |
 | `--n2c-token NAME` | Mount the N2C access token `NAME` read-only so skills in the sandbox can call NSLS-II APIs. May be repeated; `--n2c-token all` mounts every token present. Off by default. See [N2C access tokens](#n2c-access-tokens) |
 | `--github-tokens` | Forward every `GH_TOKEN_*` environment variable into the sandbox so the agent can authenticate `gh`. Off by default. In `--dry-run` mode, token values are printed as `REDACTED`. Use per-command token selection inside the sandbox: `GH_TOKEN="$GH_TOKEN_NSLS2" gh pr list -R NSLS2/repo` |
 | `--no-sandbox-context` | Do not generate the [sandbox context file](#sandbox-context) that tells the agent what is mounted |
@@ -171,6 +171,10 @@ paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path`
 given as well, in any order, and nest with the profile's paths as described
 above. The start directory is then checked like any other (not `$HOME`,
 mounted read-write, the whole repository when it is inside one).
+
+`bwcodex` takes the option as `--bwprofile NAME`: Codex has its own
+`-p, --profile`, which loads `$CODEX_HOME/<name>.config.toml`, and `bwcodex`
+passes that one to `codex` unchanged.
 
 A file in the older form, `{"dirs": ["~/myproject1", "~/myproject2"]}` (or
 `{"cwd": "..."}`), gives one profile per directory, named after its last part
@@ -2161,6 +2165,9 @@ Three approved auth paths:
 - **BNL ITD ChatGPT subscription** — `codex login` OAuth flow persists
   tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
   that file persist across sandbox invocations.
+
+A [profile](#profiles) is `--bwprofile NAME` here, not `--profile`:
+`-p, --profile` is Codex's own option and goes to `codex`.
 
 `bwcodex` starts `codex` with `-c analytics.enabled=false`, right after the
 binary (also for `--exec codex`, not for other `--exec` commands). The `compliance` role
