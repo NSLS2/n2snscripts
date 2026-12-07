@@ -165,7 +165,8 @@ and in the assistant:
 `bwopencode2 --profile myprofile2` changes to `~/myproject2` and mounts the `ro`
 paths as `--ro-path` and the `rw` paths as `--rw-path` would, with the same
 checks (blocked paths, a path given both ways). Every key is optional: without
-`dir` the sandbox starts where you are. As with `--ro-path`, list only narrow
+`dir` the sandbox starts where you are. `dir` must be absolute or start with
+`~`: a relative one would be looked up in `$CDPATH`. As with `--ro-path`, list only narrow
 paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path` may be
 given as well, in any order, and nest with the profile's paths as described
 above. The start directory is then checked like any other (not `$HOME`,

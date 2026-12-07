@@ -60,7 +60,8 @@ cat > "${SETTINGS}" << 'EOF'
     "missing": {"dir": "~/nowhere"},
     "badro": {"ro": "~/data"},
     "nulro": {"ro": ["/usr\u0000rw\u0000/tmp"]},
-    "nuldir": {"dir": "~/work\u0000rw\u0000/tmp"}
+    "nuldir": {"dir": "~/work\u0000rw\u0000/tmp"},
+    "reldir": {"dir": "sub"}
   }
 }
 EOF
@@ -75,7 +76,7 @@ check 'a profile without dir stays where it is' has "${out}" "cwd=/"
 
 out="$(load nosuch 2>&1)"
 check 'an unknown profile fails' test $? -ne 0
-check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, nuldir, nulro, secret, xpd)"
+check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, nuldir, nulro, reldir, secret, xpd)"
 
 out="$(load missing 2>&1)"
 check 'a dir that does not exist fails' test $? -ne 0
@@ -93,6 +94,12 @@ check '... and adds no rw path' lacks "${out}" "rw="
 out="$(load nuldir 2>&1)"
 check 'a NUL in dir fails' test $? -ne 0
 check '... and says why' has "${out}" "'dir' must be a path"
+
+# CDPATH would make `cd sub` land in ~/work/sub, which is then mounted read-write.
+out="$(CDPATH="${_T}/work" load reldir 2>&1)"
+check 'a relative dir fails (cd would search CDPATH)' test $? -ne 0
+check '... and says why' has "${out}" "'dir' must be an absolute path or start with ~"
+check '... and does not change to the CDPATH match' lacks "${out}" "cwd="
 
 # A profile path gets the --ro-path checks when the mounts are built.
 mount_profile() (

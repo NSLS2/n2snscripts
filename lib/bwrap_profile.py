@@ -12,7 +12,7 @@ The file is the one n2snassistant reads, ~/.config/n2snassistant.json:
                                  "ro": ["~/myreadonlydir"],
                                  "rw": ["~/mywritabledir"]}}}
 
-Every key of a profile is optional.  A file in the older form
+Every key of a profile is optional; "dir" must be absolute or start with ~.  A file in the older form
 ({"dirs": [...]} or {"cwd": "..."}) gives one profile per directory, named
 after its last part.  Prints NUL-terminated fields: "dir" and the directory
 (empty when the profile has none, `~` expanded), then "ro" or "rw" and a path
@@ -51,7 +51,11 @@ def fields(profile):
     directory = profile.get("dir", "")
     if directory != "" and not is_path(directory):
         raise ValueError("'dir' must be a path")
-    out = ["dir", os.path.expanduser(directory) if directory else ""]
+    directory = os.path.expanduser(directory)
+    # A relative dir would be looked up in $CDPATH by the launcher's cd.
+    if directory and not os.path.isabs(directory):
+        raise ValueError("'dir' must be an absolute path or start with ~")
+    out = ["dir", directory]
     for mode in ("ro", "rw"):
         paths = profile.get(mode, [])
         if not isinstance(paths, list) or not all(is_path(p) for p in paths):
