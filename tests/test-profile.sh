@@ -48,6 +48,7 @@ load() (
     printf 'rw=%s\n' "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"
 )
 has() { [[ "$1" == *"$2"* ]]; }
+lacks() { [[ "$1" != *"$2"* ]]; }
 
 cat > "${SETTINGS}" << 'EOF'
 {
@@ -57,7 +58,9 @@ cat > "${SETTINGS}" << 'EOF'
     "bare": {},
     "secret": {"ro": ["~/.ssh"]},
     "missing": {"dir": "~/nowhere"},
-    "badro": {"ro": "~/data"}
+    "badro": {"ro": "~/data"},
+    "nulro": {"ro": ["/usr\u0000rw\u0000/tmp"]},
+    "nuldir": {"dir": "~/work\u0000rw\u0000/tmp"}
   }
 }
 EOF
@@ -72,7 +75,7 @@ check 'a profile without dir stays where it is' has "${out}" "cwd=/"
 
 out="$(load nosuch 2>&1)"
 check 'an unknown profile fails' test $? -ne 0
-check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, secret, xpd)"
+check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, nuldir, nulro, secret, xpd)"
 
 out="$(load missing 2>&1)"
 check 'a dir that does not exist fails' test $? -ne 0
@@ -81,6 +84,15 @@ check '... and says which' has "${out}" "cannot change to '${_T}/nowhere'"
 out="$(load badro 2>&1)"
 check 'ro that is not a list fails' test $? -ne 0
 check '... and says why' has "${out}" "'ro' must be a list of paths"
+
+out="$(load nulro 2>&1)"
+check 'a NUL in an ro path fails (it would end the field)' test $? -ne 0
+check '... and says why' has "${out}" "'ro' must be a list of paths"
+check '... and adds no rw path' lacks "${out}" "rw="
+
+out="$(load nuldir 2>&1)"
+check 'a NUL in dir fails' test $? -ne 0
+check '... and says why' has "${out}" "'dir' must be a path"
 
 # A profile path gets the --ro-path checks when the mounts are built.
 mount_profile() (

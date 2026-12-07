@@ -38,16 +38,22 @@ def profiles(data):
     return {os.path.basename(d.rstrip("/")) or d: {"dir": d} for d in dirs if isinstance(d, str) and d}
 
 
+def is_path(value):
+    # A NUL would end the field early and could turn the rest into a field of
+    # its own ("rw", a path): the output is NUL-separated.
+    return isinstance(value, str) and value != "" and "\0" not in value
+
+
 def fields(profile):
     if not isinstance(profile, dict):
         raise ValueError("the profile must be an object")
     directory = profile.get("dir", "")
-    if not isinstance(directory, str):
+    if directory != "" and not is_path(directory):
         raise ValueError("'dir' must be a path")
     out = ["dir", os.path.expanduser(directory) if directory else ""]
     for mode in ("ro", "rw"):
         paths = profile.get(mode, [])
-        if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
+        if not isinstance(paths, list) or not all(is_path(p) for p in paths):
             raise ValueError("'%s' must be a list of paths" % mode)
         for path in paths:
             out += [mode, path]
