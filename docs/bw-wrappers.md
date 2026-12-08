@@ -172,9 +172,8 @@ given as well, in any order, and nest with the profile's paths as described
 above. The start directory is then checked like any other (not `$HOME`,
 mounted read-write, the whole repository when it is inside one).
 
-`bwcodex` takes the option as `--bwprofile NAME`: Codex has its own
-`-p, --profile`, which loads `$CODEX_HOME/<name>.config.toml`, and `bwcodex`
-passes that one to `codex` unchanged.
+`bwcodex` takes the option as `--bwprofile NAME`, because `-p, --profile` is
+Codex's own option (see [`bwcodex`](#bwcodex)).
 
 A file in the older form, `{"dirs": ["~/myproject1", "~/myproject2"]}` (or
 `{"cwd": "..."}`), gives one profile per directory, named after its last part
@@ -2167,7 +2166,12 @@ Three approved auth paths:
   that file persist across sandbox invocations.
 
 A [profile](#profiles) is `--bwprofile NAME` here, not `--profile`:
-`-p, --profile` is Codex's own option and goes to `codex`.
+`-p, --profile` is Codex's own option and goes to `codex` unchanged. Since
+Codex 0.134.0 it loads `$CODEX_HOME/NAME.config.toml` on top of `config.toml`
+(no longer a `[profiles.NAME]` table). `bwcodex` mounts only `config.toml`,
+`AGENTS.md`, `sessions` and `log` from `$CODEX_HOME`, so that file is not in
+the sandbox unless you mount it: `bwcodex --ro-path ~/.codex/NAME.config.toml
+-p NAME`.
 
 `bwcodex` starts `codex` with `-c analytics.enabled=false`, right after the
 binary (also for `--exec codex`, not for other `--exec` commands). The `compliance` role
