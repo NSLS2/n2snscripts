@@ -238,8 +238,9 @@ Wrapper options:
                   the sandbox can call NSLS-II APIs.  May be repeated; `all`
                   mounts every token present.  Off by default.
   --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
-                  "dir" and mount its "ro" and "rw" paths as with --ro-path and
-                  --rw-path (which may be given as well).
+                  "dir", mount its "ro" and "rw" paths as with --ro-path and
+                  --rw-path, and open its "publish" and "host_port" ports as
+                  with --publish and --host-port (all may be given as well).
   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated.
   --rw-path PATH  Mount PATH read-write into the sandbox.  May be repeated.
                   Only the directory you start in is mounted read-write, so a

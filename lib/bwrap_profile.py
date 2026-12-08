@@ -10,14 +10,18 @@ The file is the one n2snassistant reads, ~/.config/n2snassistant.json:
     {"profiles": {"myprofile1": {"dir": "~/myproject1"},
                   "myprofile2": {"dir": "~/myproject2",
                                  "ro": ["~/myreadonlydir"],
-                                 "rw": ["~/mywritabledir"]}}}
+                                 "rw": ["~/mywritabledir"],
+                                 "publish": ["8888"],
+                                 "host_port": ["5432:15432"]}}}
 
-Every key of a profile is optional; "dir" must be absolute or start with ~.  A file in the older form
+Every key of a profile is optional; "dir" must be absolute or start with ~.
+"publish" and "host_port" take what --publish and --host-port take
+(PORT[:SANDBOXPORT], a string or a number).  A file in the older form
 ({"dirs": [...]} or {"cwd": "..."}) gives one profile per directory, named
 after its last part.  Prints NUL-terminated fields: "dir" and the directory
-(empty when the profile has none, `~` expanded), then "ro" or "rw" and a path
-(as written; the launcher expands and checks it) for each extra path, and
-"ok" last.  On an error it prints why on standard error and exits 1 without
+(empty when the profile has none, `~` expanded), then a key ("ro", "rw",
+"publish" or "host_port") and its value (as written; the launcher expands and
+checks it) for each entry, and "ok" last.  On an error it prints why on standard error and exits 1 without
 the "ok"."""
 
 import json
@@ -62,6 +66,15 @@ def fields(profile):
             raise ValueError("'%s' must be a list of paths" % mode)
         for path in paths:
             out += [mode, path]
+    for key in ("publish", "host_port"):
+        ports = profile.get(key, [])
+        # bool is an int in Python; true is not a port.
+        if not isinstance(ports, list) or not all(
+            is_path(p) or (isinstance(p, int) and not isinstance(p, bool)) for p in ports
+        ):
+            raise ValueError("'%s' must be a list of PORT[:SANDBOXPORT]" % key)
+        for port in ports:
+            out += [key, str(port)]
     return out + ["ok"]
 
 

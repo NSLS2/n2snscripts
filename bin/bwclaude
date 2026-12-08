@@ -74,8 +74,10 @@
 #                   skills).  May be repeated; `all` mounts every token present.
 #                   Off by default.  The refresh token is never mounted.
 #   --profile NAME  Start as profile NAME of ~/.config/n2snassistant.json: change
-#                   to its "dir" and mount its "ro" and "rw" paths as with
-#                   --ro-path and --rw-path (see docs/bw-wrappers.md, Profiles).
+#                   to its "dir", mount its "ro" and "rw" paths as with
+#                   --ro-path and --rw-path and open its "publish" and
+#                   "host_port" ports as with --publish and --host-port (see
+#                   docs/bw-wrappers.md, Profiles).
 #   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated to
 #                   accumulate multiple paths.  Dangerous paths are blocked:
 #                   $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws, ~/.azure, ~/.kube,
@@ -305,8 +307,9 @@ Wrapper options (consumed before claude sees the command line):
                   The `aifapim` token is added to whatever you ask for, when its
                   file exists (see below).
   --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
-                  "dir" and mount its "ro" and "rw" paths as with --ro-path and
-                  --rw-path (which may be given as well).
+                  "dir", mount its "ro" and "rw" paths as with --ro-path and
+                  --rw-path, and open its "publish" and "host_port" ports as
+                  with --publish and --host-port (all may be given as well).
   --ro-path PATH  Mount PATH (file or directory) read-only into the sandbox.
                   May be repeated to accumulate multiple extra paths.
                   Blocked: $HOME and ancestors, ~/.ssh, ~/.gnupg, ~/.aws,

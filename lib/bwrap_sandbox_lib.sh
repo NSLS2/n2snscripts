@@ -1475,8 +1475,10 @@ _PROFILE_HELPER="${BASH_SOURCE[0]%/*}/bwrap_profile.py"
 # load_profile NAME
 #   Apply the profile NAME from ~/.config/n2snassistant.json, the settings
 #   file n2snassistant reads (format in lib/bwrap_profile.py): change to its
-#   "dir", if it has one, and add its "ro" and "rw" paths to EXTRA_RO_PATHS and
-#   EXTRA_RW_PATHS, where they get the same checks as --ro-path and --rw-path.
+#   "dir", if it has one, add its "ro" and "rw" paths to EXTRA_RO_PATHS and
+#   EXTRA_RW_PATHS, where they get the same checks as --ro-path and --rw-path,
+#   and pass its "publish" and "host_port" ports to net_add_publish and
+#   net_add_host_port, as --publish and --host-port do.
 #   Called from parse_wrapper_args (--profile, in bwcodex --bwprofile), before
 #   resolve_common_paths reads the working directory.  The order of the
 #   options does not matter: a nested --ro-path or --rw-path overrides a
@@ -1499,6 +1501,8 @@ load_profile() {
             dir) _dir="${_fields[_i + 1]}" ;;
             ro) EXTRA_RO_PATHS+=("${_fields[_i + 1]}") ;;
             rw) EXTRA_RW_PATHS+=("${_fields[_i + 1]}") ;;
+            publish) net_add_publish "${_fields[_i + 1]}" ;;
+            host_port) net_add_host_port "${_fields[_i + 1]}" ;;
         esac
     done
     if [[ -n "${_dir}" ]] && ! cd -- "${_dir}" 2> /dev/null; then

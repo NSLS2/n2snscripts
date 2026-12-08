@@ -37,8 +37,9 @@ export HOME="${_T}" XDG_CONFIG_HOME="${_T}/.config" \
 mkdir -p "${_T}/.config" "${_T}/.ssh" "${_T}/work/sub" "${_T}/data" "${_T}/scratch"
 SETTINGS="${_T}/.config/n2snassistant.json"
 
-# load NAME: run load_profile in a subshell and print the working directory
-# and the extra paths, one per line; the exit code and stderr are load_profile's.
+# load NAME: run load_profile in a subshell and print the working directory,
+# the extra paths and the ports, one per line; the exit code and stderr are
+# load_profile's.
 load() (
     EXTRA_RO_PATHS=(/given/ro)
     EXTRA_RW_PATHS=()
@@ -46,6 +47,8 @@ load() (
     printf 'cwd=%s\n' "$(pwd -P)"
     printf 'ro=%s\n' "${EXTRA_RO_PATHS[@]}"
     printf 'rw=%s\n' "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"
+    printf 'publish=%s\n' "${NET_PUBLISH[@]+"${NET_PUBLISH[@]}"}"
+    printf 'host_port=%s\n' "${NET_HOST_PORTS[@]+"${NET_HOST_PORTS[@]}"}"
 )
 has() { [[ "$1" == *"$2"* ]]; }
 lacks() { [[ "$1" != *"$2"* ]]; }
@@ -61,7 +64,12 @@ cat > "${SETTINGS}" << 'EOF'
     "badro": {"ro": "~/data"},
     "nulro": {"ro": ["/usr\u0000rw\u0000/tmp"]},
     "nuldir": {"dir": "~/work\u0000rw\u0000/tmp"},
-    "reldir": {"dir": "sub"}
+    "reldir": {"dir": "sub"},
+    "ports": {"publish": [8888, "9000-9001:8000-8001"], "host_port": ["5432:15432"]},
+    "badport": {"publish": ["http"]},
+    "boolport": {"publish": [true]},
+    "denied": {"host_port": [2375]},
+    "clash": {"publish": ["8888"], "host_port": ["7000:8888"]}
   }
 }
 EOF
@@ -76,7 +84,7 @@ check 'a profile without dir stays where it is' has "${out}" "cwd=/"
 
 out="$(load nosuch 2>&1)"
 check 'an unknown profile fails' test $? -ne 0
-check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badro, bare, missing, nuldir, nulro, reldir, secret, xpd)"
+check '... and lists the profiles' has "${out}" "no profile 'nosuch' (profiles: badport, badro, bare, boolport, clash, denied, missing, nuldir, nulro, ports, reldir, secret, xpd)"
 
 out="$(load missing 2>&1)"
 check 'a dir that does not exist fails' test $? -ne 0
@@ -100,6 +108,26 @@ out="$(CDPATH="${_T}/work" load reldir 2>&1)"
 check 'a relative dir fails (cd would search CDPATH)' test $? -ne 0
 check '... and says why' has "${out}" "'dir' must be an absolute path or start with ~"
 check '... and does not change to the CDPATH match' lacks "${out}" "cwd="
+
+out="$(load ports 2>&1)"
+check 'publish ports are added, a number as well as a string' has "${out}" $'publish=8888\npublish=9000-9001:8000-8001'
+check 'host_port ports are added' has "${out}" "host_port=5432:15432"
+
+out="$(load badport 2>&1)"
+check 'a publish entry that is not a port fails' test $? -ne 0
+check '... with the --publish check' has "${out}" "--publish"
+
+out="$(load boolport 2>&1)"
+check 'true is not a port' test $? -ne 0
+check '... and says why' has "${out}" "'publish' must be a list of PORT[:SANDBOXPORT]"
+
+out="$(load denied 2>&1)"
+check 'a host_port on the deny list is refused' test $? -ne 0
+check '... as --host-port refuses it' has "${out}" "host port 2375 is refused"
+
+out="$(load clash 2>&1)"
+check 'one sandbox port for publish and host_port is refused' test $? -ne 0
+check '... as with the options' has "${out}" "used by both --publish and --host-port"
 
 # A profile path gets the --ro-path checks when the mounts are built.
 mount_profile() (

@@ -105,7 +105,7 @@ Every `bw*` wrapper accepts these options:
 | `--new-session` | Force `bwrap --new-session` (stricter isolation; breaks SIGWINCH) |
 | `--ro-path PATH` | Read-only mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
 | `--rw-path PATH` | Read-write mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
-| `--profile NAME` | Start in the directory of profile `NAME` and mount its read-only and read-write paths. In `bwcodex` it is `--bwprofile NAME`, because `--profile` is Codex's own option. See [Profiles](#profiles) |
+| `--profile NAME` | Start in the directory of profile `NAME`, mount its read-only and read-write paths and open its ports. In `bwcodex` it is `--bwprofile NAME`, because `--profile` is Codex's own option. See [Profiles](#profiles) |
 | `--n2c-token NAME` | Mount the N2C access token `NAME` read-only so skills in the sandbox can call NSLS-II APIs. May be repeated; `--n2c-token all` mounts every token present. Off by default. See [N2C access tokens](#n2c-access-tokens) |
 | `--github-tokens` | Forward every `GH_TOKEN_*` environment variable into the sandbox so the agent can authenticate `gh`. Off by default. In `--dry-run` mode, token values are printed as `REDACTED`. Use per-command token selection inside the sandbox: `GH_TOKEN="$GH_TOKEN_NSLS2" gh pr list -R NSLS2/repo` |
 | `--no-sandbox-context` | Do not generate the [sandbox context file](#sandbox-context) that tells the agent what is mounted |
@@ -144,7 +144,8 @@ Tool-specific options are listed in each wrapper's section below.
 
 ### Profiles
 
-A profile names a start directory and the extra paths to mount with it. The
+A profile names a start directory, the extra paths to mount with it and the
+ports to open between the sandbox and the host. The
 profiles are in `~/.config/n2snassistant.json`, the file the NSLS-II Assistant
 (n2snassistant) offers them from, so the same names work on the command line
 and in the assistant:
@@ -156,7 +157,9 @@ and in the assistant:
     "myprofile2": {
       "dir": "~/myproject2",
       "ro": ["~/myreadonlydir"],
-      "rw": ["~/mywritabledir"]
+      "rw": ["~/mywritabledir"],
+      "publish": ["8888"],
+      "host_port": ["5432:15432"]
     }
   }
 }
@@ -164,7 +167,13 @@ and in the assistant:
 
 `bwopencode2 --profile myprofile2` changes to `~/myproject2` and mounts the `ro`
 paths as `--ro-path` and the `rw` paths as `--rw-path` would, with the same
-checks (blocked paths, a path given both ways). Every key is optional: without
+checks (blocked paths, a path given both ways). It also opens the `publish`
+ports as `--publish` and the `host_port` ports as `--host-port` would, with
+their checks (deny list, a sandbox port used both ways); each entry is
+`PORT[:SANDBOXPORT]`, a string or a number. Here a server on port 8888 in the
+sandbox is reachable on the host, and the host's `127.0.0.1:5432` is
+`127.0.0.1:15432` in the sandbox (see [Opening ports](#opening-ports)). Every
+key is optional: without
 `dir` the sandbox starts where you are. `dir` must be absolute or start with
 `~`: a relative one would be looked up in `$CDPATH`. As with `--ro-path`, list only narrow
 paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path` may be

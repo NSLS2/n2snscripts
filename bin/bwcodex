@@ -97,8 +97,10 @@
 #                   Off by default.  The refresh token is never mounted.
 #   --bwprofile NAME
 #                   Start as profile NAME of ~/.config/n2snassistant.json: change
-#                   to its "dir" and mount its "ro" and "rw" paths as with
-#                   --ro-path and --rw-path (see docs/bw-wrappers.md, Profiles).
+#                   to its "dir", mount its "ro" and "rw" paths as with
+#                   --ro-path and --rw-path and open its "publish" and
+#                   "host_port" ports as with --publish and --host-port (see
+#                   docs/bw-wrappers.md, Profiles).
 #                   The other launchers call it --profile; here that is Codex's
 #                   own option (-p, --profile) and is passed to codex.
 #   --ro-path PATH  Mount PATH read-only into the sandbox.  May be repeated to
@@ -339,8 +341,9 @@ Wrapper options (consumed before codex sees the command line):
                   file exists (see below).
   --bwprofile NAME
                   Use profile NAME of ~/.config/n2snassistant.json: start in its
-                  "dir" and mount its "ro" and "rw" paths as with --ro-path and
-                  --rw-path (which may be given as well).  The other launchers
+                  "dir", mount its "ro" and "rw" paths as with --ro-path and
+                  --rw-path, and open its "publish" and "host_port" ports as
+                  with --publish and --host-port (all may be given as well).  The other launchers
                   call it --profile; here --profile (-p) is Codex's own option
                   and is passed to codex.
   --ro-path PATH  Mount PATH (file or directory) read-only into the sandbox.
