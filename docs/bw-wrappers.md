@@ -105,6 +105,7 @@ Every `bw*` wrapper accepts these options:
 | `--new-session` | Force `bwrap --new-session` (stricter isolation; breaks SIGWINCH) |
 | `--ro-path PATH` | Read-only mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
 | `--rw-path PATH` | Read-write mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
+| `--bwprofile NAME` | Start in the directory of profile `NAME`, mount its read-only and read-write paths and open its ports. See [Profiles](#profiles) |
 | `--n2c-token NAME` | Mount the N2C access token `NAME` read-only so skills in the sandbox can call NSLS-II APIs. May be repeated; `--n2c-token all` mounts every token present. Off by default. See [N2C access tokens](#n2c-access-tokens) |
 | `--github-tokens` | Forward every `GH_TOKEN_*` environment variable into the sandbox so the agent can authenticate `gh`. Off by default. In `--dry-run` mode, token values are printed as `REDACTED`. Use per-command token selection inside the sandbox: `GH_TOKEN="$GH_TOKEN_NSLS2" gh pr list -R NSLS2/repo` |
 | `--no-sandbox-context` | Do not generate the [sandbox context file](#sandbox-context) that tells the agent what is mounted |
@@ -140,6 +141,54 @@ library (pyepics, ophyd, caproto, p4p) from reaching the control system; only
 blocking the Channel Access and PV Access ports would.
 
 Tool-specific options are listed in each wrapper's section below.
+
+### Profiles
+
+A profile names a start directory, the extra paths to mount with it and the
+ports to open between the sandbox and the host. The
+profiles are in `~/.config/n2snassistant.json`, the file the NSLS-II Assistant
+(n2snassistant) offers them from, so the same names work on the command line
+and in the assistant:
+
+```json
+{
+  "profiles": {
+    "myprofile1": {"dir": "~/myproject1"},
+    "myprofile2": {
+      "dir": "~/myproject2",
+      "ro": ["~/myreadonlydir"],
+      "rw": ["~/mywritabledir"],
+      "publish": ["8888"],
+      "host_port": ["5432:15432"]
+    }
+  }
+}
+```
+
+`bwopencode2 --bwprofile myprofile2` changes to `~/myproject2` and mounts the `ro`
+paths as `--ro-path` and the `rw` paths as `--rw-path` would, with the same
+checks (blocked paths, a path given both ways). It also opens the `publish`
+ports as `--publish` and the `host_port` ports as `--host-port` would, with
+their checks (deny list, a sandbox port used both ways); each entry is
+`PORT[:SANDBOXPORT]`, a string or a number. Here a server on port 8888 in the
+sandbox is reachable on the host, and the host's `127.0.0.1:5432` is
+`127.0.0.1:15432` in the sandbox (see [Opening ports](#opening-ports)). Every
+key is optional: without
+`dir` the sandbox starts where you are. `dir` must be absolute or start with
+`~`: a relative one would be looked up in `$CDPATH`. As with `--ro-path`, list only narrow
+paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path` may be
+given as well, in any order, and nest with the profile's paths as described
+above. The start directory is then checked like any other (not `$HOME`,
+mounted read-write, the whole repository when it is inside one).
+
+The option is `--bwprofile`, not `--profile`, so that it cannot clash with a
+tool's own option: Codex has `-p, --profile` (see [`bwcodex`](#bwcodex)).
+
+A file in the older form, `{"dirs": ["~/myproject1", "~/myproject2"]}` (or
+`{"cwd": "..."}`), gives one profile per directory, named after its last part
+(`myproject1`, `myproject2`). Keys other than these are ignored. The file is read
+by `lib/bwrap_profile.py`, which needs `python3` (or RHEL 8's
+`platform-python`), as the private network does.
 
 ## N2C access tokens
 
@@ -2124,6 +2173,14 @@ Three approved auth paths:
 - **BNL ITD ChatGPT subscription** — `codex login` OAuth flow persists
   tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
   that file persist across sandbox invocations.
+
+`-p, --profile` is Codex's own option, not a [profile](#profiles) (that is
+`--bwprofile`), and goes to `codex` unchanged. Since
+Codex 0.134.0 it loads `$CODEX_HOME/NAME.config.toml` on top of `config.toml`
+(no longer a `[profiles.NAME]` table). `bwcodex` mounts only `config.toml`,
+`AGENTS.md`, `sessions` and `log` from `$CODEX_HOME`, so that file is not in
+the sandbox unless you mount it: `bwcodex --ro-path ~/.codex/NAME.config.toml
+-p NAME`.
 
 `bwcodex` starts `codex` with `-c analytics.enabled=false`, right after the
 binary (also for `--exec codex`, not for other `--exec` commands). The `compliance` role
