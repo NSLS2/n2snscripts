@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for --profile (load_profile and lib/bwrap_profile.py): the start
+# Tests for --bwprofile (load_profile and lib/bwrap_profile.py): the start
 # directory, the extra paths, the older "dirs" form, and the errors.
 #
 # Sources the library, so it needs no sandbox and no bwrap.  Needs bash 4.4

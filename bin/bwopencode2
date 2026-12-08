@@ -133,7 +133,8 @@
 #   --n2c-token NAME  Mount the N2C access token NAME read-only (for NSLS-II API
 #                   skills).  May be repeated; `all` mounts every token present.
 #                   Off by default.  The refresh token is never mounted.
-#   --profile NAME  Start as profile NAME of ~/.config/n2snassistant.json: change
+#   --bwprofile NAME
+#                   Start as profile NAME of ~/.config/n2snassistant.json: change
 #                   to its "dir", mount its "ro" and "rw" paths as with
 #                   --ro-path and --rw-path and open its "publish" and
 #                   "host_port" ports as with --publish and --host-port (see
@@ -349,9 +350,9 @@ parse_wrapper_args() {
                 net_set_backend "$2"
                 shift 2
                 ;;
-            --profile)
+            --bwprofile)
                 if [[ $# -lt 2 ]]; then
-                    echo "Error: --profile requires a profile name." >&2
+                    echo "Error: --bwprofile requires a profile name." >&2
                     exit 1
                 fi
                 load_profile "$2"
@@ -464,7 +465,8 @@ Wrapper options (consumed before opencode2 sees the command line):
                   asked for.  Tokens are written on the host by `n2c-token`
                   (run `n2c-token login` first); the refresh token is never
                   mounted.  A missing token only warns.
-  --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
+  --bwprofile NAME
+                  Use profile NAME of ~/.config/n2snassistant.json: start in its
                   "dir", mount its "ro" and "rw" paths as with --ro-path and
                   --rw-path, and open its "publish" and "host_port" ports as
                   with --publish and --host-port (all may be given as well).

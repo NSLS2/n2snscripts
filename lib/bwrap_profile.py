@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read one profile from the user's settings file for --profile (see
+"""Read one profile from the user's settings file for --bwprofile (see
 bwrap_sandbox_lib.sh, load_profile).  Standard library only; runs on
 Python 3.6 (RHEL 8 platform-python) and later.
 

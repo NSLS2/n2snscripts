@@ -161,9 +161,9 @@ parse_wrapper_args() {
                 net_set_backend "$2"
                 shift 2
                 ;;
-            --profile)
+            --bwprofile)
                 if [[ $# -lt 2 ]]; then
-                    echo "Error: --profile requires a profile name." >&2
+                    echo "Error: --bwprofile requires a profile name." >&2
                     exit 1
                 fi
                 load_profile "$2"
@@ -237,7 +237,8 @@ Wrapper options:
                   Mount the N2C access token NAME (read-only) so skills inside
                   the sandbox can call NSLS-II APIs.  May be repeated; `all`
                   mounts every token present.  Off by default.
-  --profile NAME  Use profile NAME of ~/.config/n2snassistant.json: start in its
+  --bwprofile NAME
+                  Use profile NAME of ~/.config/n2snassistant.json: start in its
                   "dir", mount its "ro" and "rw" paths as with --ro-path and
                   --rw-path, and open its "publish" and "host_port" ports as
                   with --publish and --host-port (all may be given as well).

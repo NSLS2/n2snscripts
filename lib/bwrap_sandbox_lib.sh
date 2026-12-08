@@ -1468,7 +1468,7 @@ validate_extra_path() {
     echo "${canon}"
 }
 
-# ── Profiles (--profile) ─────────────────────────────────────────
+# ── Profiles (--bwprofile) ───────────────────────────────────────
 
 _PROFILE_HELPER="${BASH_SOURCE[0]%/*}/bwrap_profile.py"
 
@@ -1479,7 +1479,7 @@ _PROFILE_HELPER="${BASH_SOURCE[0]%/*}/bwrap_profile.py"
 #   EXTRA_RW_PATHS, where they get the same checks as --ro-path and --rw-path,
 #   and pass its "publish" and "host_port" ports to net_add_publish and
 #   net_add_host_port, as --publish and --host-port do.
-#   Called from parse_wrapper_args (--profile, in bwcodex --bwprofile), before
+#   Called from parse_wrapper_args (--bwprofile), before
 #   resolve_common_paths reads the working directory.  The order of the
 #   options does not matter: a nested --ro-path or --rw-path overrides a
 #   profile path either way.
