@@ -2099,11 +2099,12 @@ Additional options:
 | Option | Effect |
 | --- | --- |
 | `--debug` | Enable verbose debug logging: sets `ANTHROPIC_LOG=debug`, `NODE_DEBUG=http,https,tls`, and passes `--debug --verbose` to `claude` |
+| `--peers` | Let this session see and message other `bwclaude --peers` sessions of the same user on this host (see [Peers](#peers)) |
 
 The Claude home is `~/.claude`, or `$CLAUDE_CONFIG_DIR` when that is set on the
 host (it is then also set inside the sandbox, pointing at the same directory).
-`bwclaude` persists `logs`, `projects`, `todos`, `statsig`, `file-history`,
-`plans` (plan-mode plan files) and `sessions` there, plus `history.jsonl` and
+`bwclaude` persists `logs`, `projects`, `todos`, `statsig`, `file-history` and
+`plans` (plan-mode plan files) there, plus `history.jsonl` and
 the state file (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`), which
 is shared with unsandboxed `claude`. Other new files under the Claude home are
 discarded on exit. The state file is not only UI state: it also holds the OAuth
@@ -2118,6 +2119,51 @@ read-write (creating it if needed) along with the credentials.
 
 On shared accounts, auth is ephemeral. On a personal machine, run
 `bwclaude --init-auth` once to persist credentials.
+
+`sessions` is not persisted. It is Claude Code's registry of running sessions,
+with files named by process id (`<pid>.json`, and `<pid>.<hash>.key` with the
+session's peer token). Every sandbox has a pid namespace of its own, in which
+`claude` is pid 2, so a registry shared between sandboxes has each session
+overwrite the others' entries. Each sandbox therefore has its own, in the
+tmpfs, unless `--peers` is given.
+
+Also known: the state file is shared, but the lock Claude Code takes to write
+it (`~/.claude.json.lock`, beside the file) is in each sandbox's own `$HOME`
+tmpfs, so two sessions (or a session and unsandboxed `claude`) can write the
+file at the same moment, and one can lose the other's change.
+
+### Peers
+
+Claude Code sessions can find each other (ListAgents) and send each other
+messages (SendMessage). `bwclaude` turns this off by default, since each
+sandbox has its own registry and its own `/tmp`. `bwclaude --peers` turns it on
+for the sessions started with it, by the same user, on the same host, with
+the same Claude home:
+
+- the launcher takes the first free slot N (2, 3, ...; up to 64) by locking
+  `slots/N.lock`, and holds the lock for the life of the sandbox (with a
+  private network, the background holder of `net_hold_fd` keeps it);
+- it removes what a session that ended without cleaning up left in that slot;
+- it mounts the shared registry at the Claude home's `sessions` and the shared
+  socket directory at `/tmp/cc-socks`, where Claude Code puts its messaging
+  socket;
+- it starts `claude` as pid N: a small `bash` shim, the sandbox's first
+  process, forks short-lived subshells until the next pid is N (N - 3 forks;
+  none for slots 2 and 3) and then runs `claude` as its child. Writing the
+  `ns_last_pid` sysctl would avoid the forks but needs `CAP_SYS_ADMIN`.
+
+The shared directories are under
+`$XDG_RUNTIME_DIR/bwclaude-peers/<id>/` (`slots`, `sessions`, `socks`, all
+mode 0700; `<id>` is derived from the Claude home), so they are on the
+runtime tmpfs and are emptied at reboot. Claude Code treats an entry from
+another pid namespace as live while its socket answers, and never removes it
+itself.
+
+Sessions without `--peers` and unsandboxed `claude` do not see the peers, and
+the peers do not see them. A peer is another agent in a sandbox of its own,
+possibly with other mounts, tokens or permissions; the sandbox context tells
+the agent to treat what a peer sends as information, not as the user's
+instructions.
 
 ## `bwcopilot`
 
