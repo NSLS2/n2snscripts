@@ -2033,6 +2033,14 @@ resolve_common_paths() {
 #                      /absolute/path: that directory (mode 0700, created)
 #                      none: no package cache is mounted (the old behaviour)
 #
+# How much is checked depends on who chose the directory.  The default is a
+# predictable name in a directory every local user can write to, so it is used
+# only when nobody else could have made it: the launch refuses what it cannot
+# trust.  A directory named in BW_PKG_CACHE_DIR is the user's own choice, like
+# NPM_CONFIG_CACHE or --rw-path: it must still be the user's own 0700 directory
+# and must not be, or hold, a credential location, but when others can write to
+# its parent the launch only warns.  Whoever can replace the cache can run code
+# in the sandbox, because pixi uses cached packages without checking them.
 # The cache is a directory per period of two weeks (gNNNN, NNNN = Unix time
 # divided by the period), so that a sandbox only ever works in the current one.
 # Nothing is deleted: the old directories are left for the system's cleanup of
@@ -2041,6 +2049,7 @@ resolve_common_paths() {
 # whole generation is abandoned and not trimmed.
 PKG_CACHE_BASE=""
 PKG_CACHE_DIR=""
+PKG_CACHE_IS_DEFAULT=0
 PKG_CACHE_GENERATION_SECONDS=$((14 * 24 * 3600))
 
 # resolve_pkg_cache_paths
@@ -2051,9 +2060,13 @@ resolve_pkg_cache_paths() {
     local _base _now
     PKG_CACHE_BASE=""
     PKG_CACHE_DIR=""
+    PKG_CACHE_IS_DEFAULT=0
     _base="${BW_PKG_CACHE_DIR:-}"
     [[ "${_base}" != none ]] || return 0
-    [[ -n "${_base}" ]] || _base="/var/tmp/bw-cache-$(id -u)"
+    if [[ -z "${_base}" ]]; then
+        _base="/var/tmp/bw-cache-$(id -u)"
+        PKG_CACHE_IS_DEFAULT=1
+    fi
     if [[ "${_base}" != /* ]]; then
         echo "Error: BW_PKG_CACHE_DIR must be an absolute path or 'none', not '${_base}'." >&2
         exit 1
@@ -4919,15 +4932,26 @@ _pkg_cache_unusable() {
 #   Create the current generation and its three subdirectories, all 0700, under
 #   a base directory that is a real directory of this user with mode 0700.  The
 #   parent of the base must be private or sticky (as /var/tmp is), so that
-#   another user cannot have made the base first, or swap it.  Nothing is
+#   another user cannot have made the base first, or swap it: for the default
+#   location the launch refuses otherwise, for a directory the user chose it
+#   warns.  A parent that does not exist is refused either way.  Nothing is
 #   changed when a check fails.
 _pkg_cache_create() {
     local _base="${PKG_CACHE_BASE}" _parent _st _d
     _parent="${_base%/*}"
     [[ -n "${_parent}" ]] || _parent=/
-    if ! _net_dir_is_trusted_parent "${_parent}"; then
-        _pkg_cache_unusable "${_parent} is not a private or sticky directory of this user or root"
+    if [[ ! -d "${_parent}" ]]; then
+        _pkg_cache_unusable "${_parent} does not exist"
         return 1
+    fi
+    if ! _net_dir_is_trusted_parent "${_parent}"; then
+        if [[ "${PKG_CACHE_IS_DEFAULT}" -eq 1 ]]; then
+            _pkg_cache_unusable "${_parent} is not a private or sticky directory of this user or root"
+            return 1
+        fi
+        echo "Warning: ${_parent}, which holds the package cache, is a symlink or can be written to by other users" >&2
+        echo "         (not a private or sticky directory of this user or root).  Anyone who can replace the cache" >&2
+        echo "         can run code in this sandbox through the packages in it." >&2
     fi
     mkdir -m 0700 -- "${_base}" 2> /dev/null || true
     _st="$(stat -c '%u %a' -- "${_base}" 2> /dev/null || true)"
@@ -4948,7 +4972,19 @@ _pkg_cache_create() {
 #   Under --dry-run nothing is created (a dry run must not change the host) and
 #   the mount is shown as it would be.
 build_pkg_cache_mounts() {
+    local _canon
     [[ -n "${PKG_CACHE_DIR}" ]] || return 0
+    # -m, not -f: the generation may not exist yet, nor its parents.  The same
+    # check as for the other directories that are bound whole: refuse one that
+    # is a blocked path or contains one (for example the resolved target of
+    # ~/.ssh), so that mounting it read-write cannot expose a credential.
+    _canon="$(readlink -m -- "${PKG_CACHE_DIR}" 2> /dev/null || true)"
+    [[ -n "${_canon}" ]] || _canon="${PKG_CACHE_DIR}"
+    if _bwrap_bind_blocked "${_canon}"; then
+        _pkg_cache_unusable "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
+        PKG_CACHE_DIR=""
+        return 0
+    fi
     if [[ "${DRY_RUN}" -eq 0 ]] && ! _pkg_cache_create; then
         PKG_CACHE_DIR=""
         return 0

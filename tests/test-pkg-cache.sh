@@ -162,10 +162,58 @@ ln -s "${T}/target" "${T}/linked"
 check 'a base that is a symlink is not used' warns_unused "${T}/linked"
 check 'and nothing is created behind it' equals "$(ls -A "${T}/target")" ''
 mkdir -m 0777 "${T}/open"
-check 'a base in a directory that others can write to is not used' warns_unused "${T}/open/cache"
-check 'and is not created there' missing "${T}/open/cache"
 check 'a base whose parent is missing is not used' warns_unused "${T}/missing/cache"
 check 'and the parent is not created' missing "${T}/missing"
+
+# how much is checked depends on who chose the directory
+mounted() { # mounted DIR: with BW_PKG_CACHE_DIR=DIR the cache is created and mounted
+    fresh
+    BW_PKG_CACHE_DIR="$1" resolve_pkg_cache_paths
+    build_pkg_cache_mounts 2> /dev/null
+    bound "${PKG_CACHE_DIR}"
+}
+warns_open_parent() { # a chosen path in an open directory: used, and the launch says what it means
+    local _err
+    fresh
+    _err="$( (
+        BW_PKG_CACHE_DIR="$1"
+        resolve_pkg_cache_paths
+        build_pkg_cache_mounts
+        bound "${PKG_CACHE_DIR}" || echo "NOT MOUNTED" >&2
+    ) 2>&1 > /dev/null)"
+    [[ "${_err}" == *"can be written to by other users"* && "${_err}" == *"can run code in this sandbox"* && "${_err}" != *"NOT MOUNTED"* ]]
+}
+check 'a chosen base in a directory that others can write to is used, with a warning' warns_open_parent "${T}/open/cache"
+check 'and it is created there, mode 0700' equals "$(mode_of "${T}/open/cache")" 700
+ln -s "${T}/open" "${T}/open-link"
+check 'a chosen base below a symlinked parent is used, with a warning' warns_open_parent "${T}/open-link/cache2"
+silent_mount() { # silent_mount DIR: created and mounted, and the launch says nothing
+    local _err
+    fresh
+    BW_PKG_CACHE_DIR="$1" resolve_pkg_cache_paths
+    _err="$(build_pkg_cache_mounts 2>&1 > /dev/null)"
+    [[ -z "${_err}" ]]
+}
+check 'a chosen base in a private directory is used without a warning' silent_mount "${T}/cache-plain"
+check 'and the cache is there' [ -d "${T}/cache-plain" ]
+# the default is refused in the same place: make the resolved default point there
+fresh
+unset BW_PKG_CACHE_DIR
+resolve_pkg_cache_paths
+PKG_CACHE_BASE="${T}/open/default-cache"
+PKG_CACHE_DIR="${PKG_CACHE_BASE}/g1"
+build_pkg_cache_mounts 2> /dev/null
+check 'the default location is not used in a directory that others can write to' nothing_set
+check 'and is not created there' missing "${T}/open/default-cache"
+
+# a generation that is, or contains, a blocked location is not mounted
+BW_PKG_CACHE_DIR="${T}/blocked" resolve_pkg_cache_paths
+mkdir -m 0700 "${T}/blocked"
+mkdir -p "${PKG_CACHE_DIR}/store"
+rmdir "${T}/home/.ssh"
+ln -s "${PKG_CACHE_DIR}/store" "${T}/home/.ssh"
+check 'a generation that contains the target of ~/.ssh is not used' warns_unused "${T}/blocked"
+rm "${T}/home/.ssh"
 
 # ── the whole launch (dry run of bwopencode2) ────────────────────────────
 run() { # run [env VAR=VALUE ...] -- ARGS...: dry-run the launcher; sets OUT, RC

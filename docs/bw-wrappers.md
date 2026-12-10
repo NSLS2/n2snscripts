@@ -998,10 +998,36 @@ floating VDI machines it goes with the machine.
 
 **How the directory is made.** The base is created with mode 0700 if it does
 not exist. It must be a real directory (not a symlink) of your user with mode
-0700, and its parent must be private or sticky (as `/var/tmp` is) so that
-another user cannot have made it first. If any check fails, the launch warns
+0700, and a generation that is, or contains, a blocked location (for example the
+target of `~/.ssh`) is not mounted. If a check fails, the launch warns
 (`package cache not used: ...`) and goes on without the cache. Nothing is
 created under `--dry-run`, which shows the mount as it would be.
+
+How much more is checked depends on who chose the directory:
+
+| | Default `/var/tmp/bw-cache-UID` | A directory in `BW_PKG_CACHE_DIR` |
+| --- | --- | --- |
+| Parent private or sticky (as `/var/tmp` is) | required: otherwise the launch goes on without the cache | not required: the launch warns |
+| Parent does not exist | no cache | no cache |
+
+The default is a predictable name in a directory that every local user can
+write to, so it is used only when nobody else could have made it. A directory
+you name yourself is your choice, as `NPM_CONFIG_CACHE`, `PREK_HOME` and
+`--rw-path` are, and is not checked further.
+
+**If you set `BW_PKG_CACHE_DIR`**, keep in mind:
+
+- Anyone who can write to the directory, or to a directory above it, can replace
+  what is in it, and pixi uses cached packages without checking them: they can
+  run code in your sandboxes. Use a directory that only you can write to, and
+  whose parents others cannot rewrite (the warning names the parent when it is
+  not private or sticky; only that one is checked).
+- It belongs to one user: another user cannot share it, and the base must be
+  mode 0700.
+- Use local disk. A directory in `$HOME` of the sandbox or in `/tmp` is RAM
+  there, and NFS is slow for thousands of small files.
+- The launcher deletes nothing. Every period starts a new directory, so remove
+  the old `gNNNN` directories yourself when the system does not.
 
 **A new directory every two weeks.** `NNNN` is the Unix time divided by 1209600
 seconds, so a sandbox always works in the current period and a new period starts
