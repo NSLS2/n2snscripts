@@ -60,11 +60,14 @@ run() {
         shift
     done
     shift
+    # The package cache has its own tests (test-pkg-cache.sh); none keeps these dry runs
+    # independent of the host's /var/tmp, which a launch checks even in a dry run.
     OUT="$(cd "${T}/work" && env -u OPENCODE_PASSWORD -u OPENCODE_SERVER_PASSWORD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
         -u OPENCODE2_DB_GUARD -u DISPLAY -u WAYLAND_DISPLAY \
         -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME \
         HOME="${T}/home" PATH="${T}/bin:${PATH}" DISPLAY=:0 \
+        BW_PKG_CACHE_DIR=none \
         HARNESS_SERVE_OPEN_DIRS="${T}/bin" HARNESS_SERVE_OPEN_UID="$(id -u)" \
         HARNESS_OC2_BIN="${T}/oc2/opencode.exe" ${_env[@]+"${_env[@]}"} \
         "${HARNESS}" --dry-run --share-net "$@" 2> "${T}/err")"

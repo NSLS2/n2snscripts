@@ -4932,17 +4932,28 @@ _pkg_cache_refuse() {
     exit 1
 }
 
-# _pkg_cache_create
-#   Create the current generation and its three subdirectories, all 0700, under
-#   a base directory that is a real directory of this user with mode 0700.  The
-#   parent of the base must be private or sticky (as /var/tmp is), so that
+# _pkg_cache_base_ok
+#   True when the base is a real directory (not a symlink) of this user with
+#   mode 0700.
+_pkg_cache_base_ok() {
+    local _st
+    [[ -d "${PKG_CACHE_BASE}" && ! -L "${PKG_CACHE_BASE}" ]] || return 1
+    _st="$(stat -c '%u %a' -- "${PKG_CACHE_BASE}" 2> /dev/null || true)"
+    [[ "${_st}" == "$(id -u) 700" ]]
+}
+
+# _pkg_cache_check
+#   The checks that read and change nothing, so a --dry-run makes them too and
+#   does not report a launch as fine that the real one stops.  The parent of
+#   the base must exist and be private or sticky (as /var/tmp is), so that
 #   another user cannot have made the base first, or swap it: for the default
 #   location the launch refuses otherwise, for a directory the user chose it
-#   warns.  A parent that does not exist is refused either way.  A failed check
-#   stops the launch (_pkg_cache_refuse) before anything below it is created.
-_pkg_cache_create() {
-    local _base="${PKG_CACHE_BASE}" _parent _st _d
-    _parent="${_base%/*}"
+#   warns.  A base that exists must be a real directory of this user with mode
+#   0700; one that does not exist is created later.  A failed check stops the
+#   launch (_pkg_cache_refuse).
+_pkg_cache_check() {
+    local _parent
+    _parent="${PKG_CACHE_BASE%/*}"
     [[ -n "${_parent}" ]] || _parent=/
     [[ -d "${_parent}" ]] || _pkg_cache_refuse "${_parent} does not exist"
     if ! _net_dir_is_trusted_parent "${_parent}"; then
@@ -4953,11 +4964,20 @@ _pkg_cache_create() {
         echo "         (not a private or sticky directory of this user or root).  Anyone who can replace the cache" >&2
         echo "         can run code in this sandbox through the packages in it." >&2
     fi
-    mkdir -m 0700 -- "${_base}" 2> /dev/null || true
-    _st="$(stat -c '%u %a' -- "${_base}" 2> /dev/null || true)"
-    if [[ ! -d "${_base}" || -L "${_base}" || "${_st}" != "$(id -u) 700" ]]; then
-        _pkg_cache_refuse "${_base} is not a directory of this user with mode 0700"
+    if [[ -e "${PKG_CACHE_BASE}" || -L "${PKG_CACHE_BASE}" ]] && ! _pkg_cache_base_ok; then
+        _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
     fi
+}
+
+# _pkg_cache_create
+#   Create the base (mode 0700) when it does not exist, then the current
+#   generation and its three subdirectories, all 0700.  Called after
+#   _pkg_cache_check; the base is checked again because it may have appeared,
+#   or mkdir may have failed.
+_pkg_cache_create() {
+    local _d
+    mkdir -m 0700 -- "${PKG_CACHE_BASE}" 2> /dev/null || true
+    _pkg_cache_base_ok || _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
     for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
         if ! mkdir -m 0700 -- "${_d}" 2> /dev/null && [[ ! -d "${_d}" || -L "${_d}" ]]; then
             _pkg_cache_refuse "cannot create ${_d}"
@@ -4968,8 +4988,9 @@ _pkg_cache_create() {
 # build_pkg_cache_mounts
 #   Mount the current generation read-write and point the three tools at it.
 #   Stops the launch when the cache cannot be used (_pkg_cache_refuse), also
-#   under --dry-run, which creates nothing (a dry run must not change the host)
-#   and shows the mount as it would be.
+#   under --dry-run, which makes every check that changes nothing, creates
+#   nothing (a dry run must not change the host) and shows the mount as it
+#   would be.
 build_pkg_cache_mounts() {
     local _canon
     [[ -n "${PKG_CACHE_DIR}" ]] || return 0
@@ -4982,6 +5003,7 @@ build_pkg_cache_mounts() {
     if _bwrap_bind_blocked "${_canon}"; then
         _pkg_cache_refuse "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
     fi
+    _pkg_cache_check
     if [[ "${DRY_RUN}" -eq 0 ]]; then
         _pkg_cache_create
     fi

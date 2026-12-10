@@ -79,14 +79,15 @@ env_has() { # env_has ENTRY: SANDBOX_ENV holds exactly this NAME=VALUE
 }
 nothing_set() { [[ -z "${PKG_CACHE_DIR}" && "${#BWRAP_ARGS[@]}" -eq 0 && "${#SANDBOX_ENV[@]}" -eq 0 ]]; }
 mode_of() { stat -c '%a' -- "$1"; }
-# refuses DIR: with BW_PKG_CACHE_DIR=DIR the launch stops (exit 1) with an error that
-# names both ways out, and nothing continues.  It runs in a subshell so that the exit
-# and the setting do not reach the other checks.
+# refuses DIR [DRY]: with BW_PKG_CACHE_DIR=DIR the launch stops (exit 1) with an error
+# that names both ways out, and nothing continues; DRY=1 is a --dry-run.  It runs in a
+# subshell so that the exit and the setting do not reach the other checks.
 refuses() {
     local _err _rc
     fresh
     _err="$( (
         BW_PKG_CACHE_DIR="$1"
+        DRY_RUN="${2:-0}"
         resolve_pkg_cache_paths
         build_pkg_cache_mounts
         echo "CONTINUED" >&2
@@ -96,6 +97,13 @@ refuses() {
     [[ "${_err}" == *"Error: the package cache cannot be used"* && "${_err}" == *"BW_PKG_CACHE_DIR=none"* &&
         "${_err}" != *CONTINUED* ]]
 }
+
+refuses_dry_loose() { refuses "${T}/loose-dry" 1; }
+refuses_dry_linked() { refuses "${T}/linked-dry" 1; }
+refuses_dry_missing() { refuses "${T}/missing-dry/cache" 1; }
+mkdir -m 0755 "${T}/loose-dry"
+mkdir "${T}/target-dry"
+ln -s "${T}/target-dry" "${T}/linked-dry"
 
 # ── the default location ─────────────────────────────────────────────────
 unset BW_PKG_CACHE_DIR
@@ -136,15 +144,21 @@ check "the host's PIXI_CACHE_DIR is not passed on" env_has "PIXI_CACHE_DIR=${GEN
 check "the host's UV_CACHE_DIR is not passed on" env_has "UV_CACHE_DIR=${GEN}/uv"
 
 # ── a dry run changes nothing on the host ────────────────────────────────
+mkdir -m 0700 "${T}/dry"
 export BW_PKG_CACHE_DIR="${T}/dry/cache"
 fresh
 resolve_pkg_cache_paths
 # shellcheck disable=SC2034  # read by build_pkg_cache_mounts
 DRY_RUN=1
 build_pkg_cache_mounts
-check 'a dry run creates no directory' missing "${T}/dry"
+check 'a dry run creates no directory' missing "${T}/dry/cache"
 check 'a dry run still shows the mount' bound "${PKG_CACHE_DIR}"
 check 'a dry run still shows the variables' env_has "PIXI_CACHE_DIR=${PKG_CACHE_DIR}/pixi"
+
+# a dry run does not report a launch as fine that the real one stops
+check 'a dry run stops for a base with mode 0755 that exists' refuses_dry_loose
+check 'a dry run stops for a base that is a symlink' refuses_dry_linked
+check 'a dry run stops for a missing parent' refuses_dry_missing
 
 # ── off, and refusals ────────────────────────────────────────────────────
 fresh
@@ -290,12 +304,23 @@ rm "${T}/home/.ssh"
 check 'a launch with a generation that holds a blocked path stops' rc_is 1
 check 'with the error that names the way out' contains "${ERR}" 'BW_PKG_CACHE_DIR=none'
 check 'and starts nothing' absent "${OUT}" 'PIXI_CACHE_DIR='
+run BW_PKG_CACHE_DIR="${T}/loose-dry" --
+check 'a dry run of a launch stops for a base with mode 0755' rc_is 1
+check 'with the error that names the way out' contains "${ERR}" 'BW_PKG_CACHE_DIR=none'
 run BW_PKG_CACHE_DIR=none --
 check 'with the cache off the launch succeeds' rc_is 0
 check 'with the cache off PIXI_CACHE_DIR is not set' absent "${OUT}" 'PIXI_CACHE_DIR='
 check 'with the cache off the context has no cache paragraph' absent "${OUT}" 'Package caches:'
-run --
-check 'the default launch uses /var/tmp/bw-cache-UID' contains "${OUT}" "--bind /var/tmp/bw-cache-${_UID}/g"
+# the default base is under /var/tmp, which the launch checks (even in a dry run): a host
+# without a usable one (a minimal container, a sandbox) stops the launch, as it should
+if _net_dir_is_trusted_parent /var/tmp; then
+    run --
+    check 'the default launch uses /var/tmp/bw-cache-UID' contains "${OUT}" "--bind /var/tmp/bw-cache-${_UID}/g"
+else
+    run --
+    check 'without a usable /var/tmp the default launch stops, with the way out' rc_is 1
+    check 'and says why' contains "${ERR}" 'BW_PKG_CACHE_DIR=none'
+fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
