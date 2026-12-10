@@ -797,6 +797,7 @@ main() {
     build_ccache_mounts
     build_npm_mounts
     build_prek_mounts
+    build_pkg_cache_mounts
     build_user_bin_mount
     build_nsls2_mount
     build_claude_bin_mount
