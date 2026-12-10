@@ -19,6 +19,9 @@ HARNESS="${ROOT}/tests/bwopencode2-harness"
 # shellcheck source=../lib/bwrap_sandbox_lib.sh
 source "${ROOT}/lib/bwrap_sandbox_lib.sh"
 set +o errexit
+# The modes of the directories made below decide which parents are "private", so the
+# tests must not depend on the umask of whoever runs them (002 is common on hosts).
+umask 022
 
 PASS=0
 FAIL=0
@@ -192,6 +195,11 @@ check 'and a real launch' refuses_sub_file 0
 check 'a subdirectory that is a symlink stops a dry run' refuses_sub_link 1
 check 'and a real launch' refuses_sub_link 0
 
+# the pixi home is read-only in the sandbox, so a cache inside it could not be written to
+mkdir -m 0755 "${T}/pixi-home"
+refuses_in_pixi_home() { PIXI_HOME_DIR="${T}/pixi-home" refuses "${T}/pixi-home/cache" "$1"; }
+check 'a cache inside the pixi home stops a dry run' refuses_in_pixi_home 1
+check 'and a real launch' refuses_in_pixi_home 0
 # ── off, and refusals ────────────────────────────────────────────────────
 fresh
 BW_PKG_CACHE_DIR=none resolve_pkg_cache_paths
@@ -248,6 +256,15 @@ silent_mount() { # silent_mount DIR: created and mounted, and the launch says no
 }
 check 'a chosen base in a private directory is used without a warning' silent_mount "${T}/cache-plain"
 check 'and the cache is there' [ -d "${T}/cache-plain" ]
+cache_beside_pixi_home() { ( PIXI_HOME_DIR="${T}/pixi-home" silent_mount "${T}/beside-pixi-home" ); }
+check 'a cache beside the pixi home is used' cache_beside_pixi_home
+# shellcheck disable=SC2034  # PIXI_HOME_DIR and EXTRA_RW_PATHS are read by the library
+cache_in_writable_pixi_home() {
+    local PIXI_HOME_DIR="${T}/pixi-home"
+    local -a EXTRA_RW_PATHS=("${T}/pixi-home")
+    silent_mount "${T}/pixi-home/cache-rw"
+}
+check 'a cache inside a pixi home made writable with --rw-path is used' cache_in_writable_pixi_home
 # the default is refused in the same place: make the resolved default point there
 default_in_open_dir() {
     local _err _rc
@@ -345,6 +362,9 @@ CTXLINE="$(grep -F 'Package caches:' <<< "${OUT}")"
 check 'a launch with a backtick in the cache path succeeds' rc_is 0
 check 'the sandbox context shows it with the backtick replaced' contains "${CTXLINE}" "${T}/we?ird"
 check 'and not as it is, which would end the code span' absent "${CTXLINE}" 'we`ird'
+run PIXI_HOME="${T}/pixi-home" BW_PKG_CACHE_DIR="${T}/pixi-home/cache" --
+check 'a launch with the cache inside the pixi home stops' rc_is 1
+check 'and says why' contains "${ERR}" 'inside the pixi home'
 run BW_PKG_CACHE_DIR=none --
 check 'with the cache off the launch succeeds' rc_is 0
 check 'with the cache off PIXI_CACHE_DIR is not set' absent "${OUT}" 'PIXI_CACHE_DIR='

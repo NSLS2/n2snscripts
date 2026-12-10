@@ -5001,7 +5001,7 @@ _pkg_cache_create() {
 #   nothing (a dry run must not change the host) and shows the mount as it
 #   would be.
 build_pkg_cache_mounts() {
-    local _canon
+    local _canon _real
     [[ -n "${PKG_CACHE_DIR}" ]] || return 0
     # -m, not -f: the generation may not exist yet, nor its parents.  The same
     # check as for the other directories that are bound whole: refuse one that
@@ -5011,6 +5011,15 @@ build_pkg_cache_mounts() {
     [[ -n "${_canon}" ]] || _canon="${PKG_CACHE_DIR}"
     if _bwrap_bind_blocked "${_canon}"; then
         _pkg_cache_refuse "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
+    fi
+    # The pixi home is mounted read-only again after every other mount, and at
+    # every read-write bind that lies inside it (pin_pixi_home_read_only): a cache
+    # there would be read-only, and every install would fail on a write.
+    if [[ -d "${PIXI_HOME_DIR:-}" ]] && ! _pixi_home_rw_requested; then
+        _real="$(readlink -f -- "${PIXI_HOME_DIR}" 2> /dev/null || true)"
+        if [[ -n "${_real}" && ("${_canon}" == "${_real}" || "${_canon}" == "${_real}/"*)   ]]; then
+            _pkg_cache_refuse "${PKG_CACHE_DIR} is inside the pixi home (${_real}), which is read-only in the sandbox, so pixi could not write to the cache"
+        fi
     fi
     _pkg_cache_check
     if [[ "${DRY_RUN}" -eq 0 ]]; then

@@ -1030,6 +1030,9 @@ you name yourself is your choice, as `NPM_CONFIG_CACHE`, `PREK_HOME` and
   run code in your sandboxes. Use a directory that only you can write to, and
   whose parents others cannot rewrite (the warning names the parent when it is
   not private or sticky; only that one is checked).
+- Not inside `$PIXI_HOME` (default `~/.pixi`): that is read-only in the sandbox,
+  so the cache could not be written to and the launch stops (unless `--rw-path`
+  makes the pixi home writable).
 - It belongs to one user: another user cannot share it, and the base must be
   mode 0700.
 - Use local disk. A directory in `$HOME` of the sandbox or in `/tmp` is RAM
