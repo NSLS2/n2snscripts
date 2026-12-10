@@ -1,7 +1,9 @@
 ---
 tools-used:
+  - Claude Code
   - OpenCode
 models-used:
+  - claude-fable-5
   - claude-fable-5-2
   - claude-opus-4-8
   - claude-opus-5-5
@@ -23,7 +25,7 @@ scope:
     Shell wrapper scripts (bin/, lib/), the `azoidcapp` Python helper,
     documentation (docs/), and CI/lint configuration — all with human
     review and validation.
-last-updated: 2026-11-16
+last-updated: 2026-12-08
 ---
 
 # AI Disclosure
@@ -66,8 +68,8 @@ for every merged change.
 ## Tools and models
 
 AI assistance in this repository is provided via
-**OpenCode** using Anthropic models for implementation and OpenAI GPT models
-for critical code review. See the metadata block at the top of this file for
+**OpenCode** and **Claude Code**, using Anthropic models for implementation
+and OpenAI GPT models for critical code review. See the metadata block at the top of this file for
 the current list of models.
 
 Per-commit attribution uses the `Assisted-by: AGENT:MODEL` trailer
