@@ -966,6 +966,112 @@ This closes the pixi home only. The working directory is read-write by design,
 and so is everything in it that the host runs later (git hooks, pixi tasks,
 `.envrc`).
 
+## The package cache
+
+`$HOME` and `/tmp` in the sandbox are tmpfs, so they live in RAM and each can
+grow to half of the host's memory. pixi (rattler), uv and pip keep what they
+download under `$HOME/.cache`, and a few `pixi exec` or `pixi install` runs put
+gigabytes there. The launchers therefore give the three tools a cache on the
+host's local disk, in a directory of their own:
+
+| Variable set in the sandbox | Value |
+| --- | --- |
+| `PIXI_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/pixi` |
+| `UV_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/uv` |
+| `PIP_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/pip` |
+
+Only the directory `gNNNN` is mounted (read-write, at its own path). The
+variables are set whatever the host sets them to: the cache is never the
+host's own (for example `/tmp/pixi-cache-$USER` from the `profile` role), so a
+session cannot change what the host's tools later link into an environment.
+Your sandboxes on one host share it, and it outlives the session, so a package
+is downloaded once per host and period. It is not shared between hosts: on
+floating VDI machines it goes with the machine.
+
+`BW_PKG_CACHE_DIR` chooses the base directory:
+
+| `BW_PKG_CACHE_DIR` | Result |
+| --- | --- |
+| unset or empty | `/var/tmp/bw-cache-UID` |
+| an absolute path | that directory (not inside a blocked path, see `--rw-path`) |
+| `none` | no package cache is mounted: the tools use `$HOME/.cache` (RAM), as before |
+
+**How the directory is made.** The base is created with mode 0700 if it does
+not exist. It must be a real directory (not a symlink) of your user with mode
+0700, and a generation that is, or contains, a blocked location (for example the
+target of `~/.ssh`) is not mounted. If a check fails, **the launch stops** with
+an error that says why and names the two ways out: set `BW_PKG_CACHE_DIR` to a
+directory of yours, or `BW_PKG_CACHE_DIR=none`. It does not go on without the
+cache: that would put the caches back into RAM, the problem this solves, behind a
+warning that is easy to miss when a full-screen agent starts. Nothing is
+created under `--dry-run`, which shows the mount as it would be. It makes
+every check that changes nothing (the blocked locations, the parent, the owner,
+mode and type of a base that exists, and that the generation and its
+subdirectories are plain directories when they exist: a session can leave a
+symlink or a file there), so it stops where the real launch would; only a
+failure to create a directory is left for the real launch.
+
+How much more is checked depends on who chose the directory:
+
+| | Default `/var/tmp/bw-cache-UID` | A directory in `BW_PKG_CACHE_DIR` |
+| --- | --- | --- |
+| Parent private or sticky (as `/var/tmp` is) | required: otherwise the launch stops | not required: the launch warns and goes on |
+| Parent does not exist | the launch stops | the launch stops |
+
+The default is a predictable name in a directory that every local user can
+write to, so it is used only when nobody else could have made it. A directory
+you name yourself is your choice, as `NPM_CONFIG_CACHE`, `PREK_HOME` and
+`--rw-path` are, and is not checked further.
+
+**If you set `BW_PKG_CACHE_DIR`**, keep in mind:
+
+- Anyone who can write to the directory, or to a directory above it, can replace
+  what is in it, and pixi uses cached packages without checking them: they can
+  run code in your sandboxes. Use a directory that only you can write to, and
+  whose parents others cannot rewrite (the warning names the parent when it is
+  not private or sticky; only that one is checked).
+- Not inside `$PIXI_HOME` (default `~/.pixi`): that is read-only in the sandbox,
+  so the cache could not be written to and the launch stops (unless `--rw-path`
+  makes the pixi home writable).
+- It belongs to one user: another user cannot share it, and the base must be
+  mode 0700.
+- Use local disk. A directory in `$HOME` of the sandbox or in `/tmp` is RAM
+  there, and NFS is slow for thousands of small files.
+- The launcher deletes nothing. Every period starts a new directory, so remove
+  the old `gNNNN` directories yourself when the system does not.
+
+**A new directory every two weeks.** `NNNN` is the Unix time divided by 1209600
+seconds, so a sandbox always works in the current period and a new period starts
+a new, empty cache. The launcher never deletes anything: old periods are left
+for the system's cleanup of `/var/tmp` (30 days in systemd's default configuration), and a
+host that does not clean it keeps them until someone removes
+`/var/tmp/bw-cache-UID/g*` that are not the newest. Trimming single files from a
+cache is avoided on purpose, because the tools do not notice it:
+
+- pixi's package cache is checked only by the presence of each package's
+  `info/index.json` and file list. A package that lost files but kept those fails
+  every install with `failed to link ... failed to copy file ... No such file or
+  directory`, on every retry, until the package directory is removed or
+  `pixi clean cache` is run. A package that lost its metadata is fetched again.
+- uv installs a cached wheel that lost files without an error, and the import
+  fails later.
+
+(Checked with pixi 0.83.0 and uv 0.13.6.) A cleaner that removes whole old
+packages, as an age-based `/var/tmp` cleanup does for files that nothing has
+used, is harmless: a package that is reused gets a newer access or change time
+on each file.
+
+**Other places considered.** The user's home directory is on NFS, which is slow
+for thousands of small files and which the host's `profile` role already avoids
+for the pixi cache. `/tmp` is cleaned after 10 days by default, which is too short for a
+cache that is used from time to time. Sharing the host's own cache would let a
+session change files that the host later links or runs, the problem of the
+other shared caches in issue #55; this change does not touch those (npm, prek
+and ccache), which stay shared with the host.
+
+**If an install fails** with `failed to link ... No such file or directory`, run
+`pixi clean cache` in the sandbox: it empties only the sandbox's pixi cache.
+
 ## Credentials and secrets handling
 
 - **Only four files of the XDG git directory are mounted.** From the host

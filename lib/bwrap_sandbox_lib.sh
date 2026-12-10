@@ -2019,6 +2019,64 @@ resolve_common_paths() {
     _check_dir_safe "${CCACHE_CONFIG_DIR}" "CCACHE_DIR (config)"
     _check_dir_safe "${NPM_CACHE_DIR}"    "NPM_CONFIG_CACHE"
     _check_dir_safe "${PREK_CACHE_DIR}"   "PREK_HOME"
+
+    resolve_pkg_cache_paths
+}
+
+# ── Package cache path ───────────────────────────────────────────
+# pixi (rattler), uv and pip keep what they download under $HOME/.cache, which
+# is RAM in the sandbox (a tmpfs of up to half the host's memory), and an
+# install of a few environments fills it.  The launchers give them a cache on
+# the host's local disk instead, separate from the host's own caches.
+#
+#   BW_PKG_CACHE_DIR   unset or empty: /var/tmp/bw-cache-UID
+#                      /absolute/path: that directory (mode 0700, created)
+#                      none: no package cache is mounted (the old behaviour)
+#
+# How much is checked depends on who chose the directory.  The default is a
+# predictable name in a directory every local user can write to, so it is used
+# only when nobody else could have made it: the launch refuses what it cannot
+# trust.  A directory named in BW_PKG_CACHE_DIR is the user's own choice, like
+# NPM_CONFIG_CACHE or --rw-path: it must still be the user's own 0700 directory
+# and must not be, or hold, a credential location, but when others can write to
+# its parent the launch only warns.  Whoever can replace the cache can run code
+# in the sandbox, because pixi uses cached packages without checking them.
+# The cache is a directory per period of two weeks (gNNNN, NNNN = Unix time
+# divided by the period), so that a sandbox only ever works in the current one.
+# Nothing is deleted: the old directories are left for the system's cleanup of
+# /var/tmp.  A cleanup that removes single files of a cached package leaves a
+# package that pixi cannot link and uv installs incomplete, which is why a
+# whole generation is abandoned and not trimmed.
+PKG_CACHE_BASE=""
+PKG_CACHE_DIR=""
+PKG_CACHE_IS_DEFAULT=0
+PKG_CACHE_GENERATION_SECONDS=$((14 * 24 * 3600))
+
+# resolve_pkg_cache_paths
+#   Set PKG_CACHE_BASE and PKG_CACHE_DIR (the current generation), or leave
+#   PKG_CACHE_DIR empty when the cache is off.  Creates nothing.  Exits when
+#   BW_PKG_CACHE_DIR is relative or names a blocked path.
+resolve_pkg_cache_paths() {
+    local _base _now
+    PKG_CACHE_BASE=""
+    PKG_CACHE_DIR=""
+    PKG_CACHE_IS_DEFAULT=0
+    _base="${BW_PKG_CACHE_DIR:-}"
+    [[ "${_base}" != none ]] || return 0
+    if [[ -z "${_base}" ]]; then
+        _base="/var/tmp/bw-cache-$(id -u)"
+        PKG_CACHE_IS_DEFAULT=1
+    fi
+    if [[ "${_base}" != /* ]]; then
+        echo "Error: BW_PKG_CACHE_DIR must be an absolute path or 'none', not '${_base}'." >&2
+        exit 1
+    fi
+    _base="${_base%/}"
+    [[ -n "${_base}" ]] || _base=/
+    _check_dir_safe "${_base}" "BW_PKG_CACHE_DIR"
+    printf -v _now '%(%s)T' -1
+    PKG_CACHE_BASE="${_base}"
+    PKG_CACHE_DIR="${_base}/g$((_now / PKG_CACHE_GENERATION_SECONDS))"
 }
 
 # ── Sandbox PATH construction ────────────────────────────────────
@@ -4854,6 +4912,127 @@ build_prek_mounts() {
     fi
 }
 
+# ── pixi, uv and pip caches on local disk (read-write) ──────────
+# See "Package cache path" above for the location and the reasons.  The cache
+# is the launcher's own, never the host's: PIXI_CACHE_DIR, UV_CACHE_DIR and
+# PIP_CACHE_DIR are set to it whatever the host sets them to, so a session
+# cannot change what the host's tools later run from.  A directory that cannot
+# be made safe stops the launch with an error that names the way out
+# (BW_PKG_CACHE_DIR=none keeps the caches under $HOME, as before).
+
+# _pkg_cache_refuse WHY
+#   Stop the launch: the package cache cannot be used.  Going on without it
+#   would put the caches back into RAM, the problem the cache exists to solve,
+#   and a warning just before a full-screen agent starts is easy to miss.  The
+#   message names both ways out.
+_pkg_cache_refuse() {
+    echo "Error: the package cache cannot be used: $1." >&2
+    echo "       Set BW_PKG_CACHE_DIR to a directory of yours (mode 0700), or BW_PKG_CACHE_DIR=none to" >&2
+    echo "       keep the pixi, uv and pip caches under \$HOME, which is RAM in the sandbox." >&2
+    exit 1
+}
+
+# _pkg_cache_base_ok
+#   True when the base is a real directory (not a symlink) of this user with
+#   mode 0700.
+_pkg_cache_base_ok() {
+    local _st
+    [[ -d "${PKG_CACHE_BASE}" && ! -L "${PKG_CACHE_BASE}" ]] || return 1
+    _st="$(stat -c '%u %a' -- "${PKG_CACHE_BASE}" 2> /dev/null || true)"
+    [[ "${_st}" == "$(id -u) 700" ]]
+}
+
+# _pkg_cache_check
+#   The checks that read and change nothing, so a --dry-run makes them too and
+#   does not report a launch as fine that the real one stops.  The parent of
+#   the base must exist and be private or sticky (as /var/tmp is), so that
+#   another user cannot have made the base first, or swap it: for the default
+#   location the launch refuses otherwise, for a directory the user chose it
+#   warns.  A base that exists must be a real directory of this user with mode
+#   0700; one that does not exist is created later.  The generation and its
+#   subdirectories, when they exist, must be plain directories.  A failed check
+#   stops the launch (_pkg_cache_refuse).
+_pkg_cache_check() {
+    local _parent _d
+    _parent="${PKG_CACHE_BASE%/*}"
+    [[ -n "${_parent}" ]] || _parent=/
+    [[ -d "${_parent}" ]] || _pkg_cache_refuse "${_parent} does not exist"
+    if ! _net_dir_is_trusted_parent "${_parent}"; then
+        if [[ "${PKG_CACHE_IS_DEFAULT}" -eq 1 ]]; then
+            _pkg_cache_refuse "${_parent} is not a private or sticky directory of this user or root"
+        fi
+        echo "Warning: ${_parent}, which holds the package cache, is a symlink or can be written to by other users" >&2
+        echo "         (not a private or sticky directory of this user or root).  Anyone who can replace the cache" >&2
+        echo "         can run code in this sandbox through the packages in it." >&2
+    fi
+    if [[ -e "${PKG_CACHE_BASE}" || -L "${PKG_CACHE_BASE}" ]] && ! _pkg_cache_base_ok; then
+        _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
+    fi
+    # What a session can leave in the generation it has write access to: a
+    # symlink or a file where a directory belongs.  _pkg_cache_create refuses
+    # it too; a dry run must not say it is fine.
+    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
+        if [[ -e "${_d}" || -L "${_d}" ]] && [[ ! -d "${_d}" || -L "${_d}" ]]; then
+            _pkg_cache_refuse "${_d} exists and is a symlink or not a directory: remove it"
+        fi
+    done
+}
+
+# _pkg_cache_create
+#   Create the base (mode 0700) when it does not exist, then the current
+#   generation and its three subdirectories, all 0700.  Called after
+#   _pkg_cache_check; the base is checked again because it may have appeared,
+#   or mkdir may have failed.
+_pkg_cache_create() {
+    local _d
+    mkdir -m 0700 -- "${PKG_CACHE_BASE}" 2> /dev/null || true
+    _pkg_cache_base_ok || _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
+    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
+        if ! mkdir -m 0700 -- "${_d}" 2> /dev/null && [[ ! -d "${_d}" || -L "${_d}" ]]; then
+            _pkg_cache_refuse "cannot create ${_d}"
+        fi
+    done
+}
+
+# build_pkg_cache_mounts
+#   Mount the current generation read-write and point the three tools at it.
+#   Stops the launch when the cache cannot be used (_pkg_cache_refuse), also
+#   under --dry-run, which makes every check that changes nothing, creates
+#   nothing (a dry run must not change the host) and shows the mount as it
+#   would be.
+build_pkg_cache_mounts() {
+    local _canon _real
+    [[ -n "${PKG_CACHE_DIR}" ]] || return 0
+    # -m, not -f: the generation may not exist yet, nor its parents.  The same
+    # check as for the other directories that are bound whole: refuse one that
+    # is a blocked path or contains one (for example the resolved target of
+    # ~/.ssh), so that mounting it read-write cannot expose a credential.
+    _canon="$(readlink -m -- "${PKG_CACHE_DIR}" 2> /dev/null || true)"
+    [[ -n "${_canon}" ]] || _canon="${PKG_CACHE_DIR}"
+    if _bwrap_bind_blocked "${_canon}"; then
+        _pkg_cache_refuse "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
+    fi
+    # The pixi home is mounted read-only again after every other mount, and at
+    # every read-write bind that lies inside it (pin_pixi_home_read_only): a cache
+    # there would be read-only, and every install would fail on a write.
+    if [[ -d "${PIXI_HOME_DIR:-}" ]] && ! _pixi_home_rw_requested; then
+        _real="$(readlink -f -- "${PIXI_HOME_DIR}" 2> /dev/null || true)"
+        if [[ -n "${_real}" && ("${_canon}" == "${_real}" || "${_canon}" == "${_real}/"*)   ]]; then
+            _pkg_cache_refuse "${PKG_CACHE_DIR} is inside the pixi home (${_real}), which is read-only in the sandbox, so pixi could not write to the cache"
+        fi
+    fi
+    _pkg_cache_check
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+        _pkg_cache_create
+    fi
+    BWRAP_ARGS+=(--bind "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}")
+    SANDBOX_ENV+=(
+        "PIXI_CACHE_DIR=${PKG_CACHE_DIR}/pixi"
+        "UV_CACHE_DIR=${PKG_CACHE_DIR}/uv"
+        "PIP_CACHE_DIR=${PKG_CACHE_DIR}/pip"
+    )
+}
+
 # ── npm config (read-only) + cache (read-write) ─────────────────
 build_npm_mounts() {
     if [[ -f "${_HOME}/.npmrc" ]]; then
@@ -5559,7 +5738,9 @@ _bwrap_context_render() {
 
     _t+="## What this means${_nl}${_nl}"
     _t+="- \`\$HOME\` (~ = ${_CTX_HOME//${_CTX_BAD}/?}) is an empty tmpfs. Only the paths listed below exist in it;"
-    _t+=" anything else you write there is lost when the session ends.${_nl}"
+    _t+=" anything else you write there is lost when the session ends."
+    _t+=" It is backed by RAM (up to half of the host's memory, like \`/tmp\`), so keep large files,"
+    _t+=" downloads and environments in the working directory, not here.${_nl}"
     _t+="- Read-only files under \`\$HOME\` that look like links are bind mounts, not hard links."
     _t+=" The launcher resolves host symlinks and mounts the target at the expected path,"
     _t+=" so a path can be a read-only mount of a file that is a symlink on the host,"
@@ -5647,9 +5828,16 @@ _bwrap_context_render() {
     for _d in "${_other[@]+"${_other[@]}"}"; do
         _t+="- \`$(_bwrap_context_display "${_d}")\`: $(_bwrap_context_access "${_CTX_MODE["${_d}"]}").${_nl}"
     done
+    if [[ -n "${PKG_CACHE_DIR}" ]]; then
+        _t+="- Package caches: \`PIXI_CACHE_DIR\`, \`UV_CACHE_DIR\` and \`PIP_CACHE_DIR\` point into"
+        _t+=" \`$(_bwrap_context_display "${PKG_CACHE_DIR}")\`, on the host's local disk. It outlives the session, is shared by your"
+        _t+=" sandboxes on this host and is separate from the host's own caches; a new directory is started"
+        _t+=" about every two weeks. If \`pixi install\` fails with \"failed to link ... No such file or"
+        _t+=" directory\", a cached package is damaged: run \`pixi clean cache\`.${_nl}"
+    fi
     _bwrap_context_mode_at /tmp
     if [[ "${_CTX_AT}" == tmpfs ]]; then
-        _t+="- \`/tmp\` is a private tmpfs (lost at exit)."
+        _t+="- \`/tmp\` is a private tmpfs (lost at exit, backed by RAM)."
     else
         _t+="- \`/tmp\` is NOT private here (see its mount above): what you write there may persist on the host."
     fi
@@ -6082,6 +6270,10 @@ pin_pixi_home_read_only() {
     for ((_i = 0; _i + 2 < ${#BWRAP_ARGS[@]}; _i++)); do
         [[ "${BWRAP_ARGS[_i]}" == --bind ]] || continue
         _src="$(readlink -f -- "${BWRAP_ARGS[_i + 1]}" 2> /dev/null || true)"
+        # readlink -f prints nothing when a parent of the source does not exist
+        # (a directory a dry run has not created): an empty source would match
+        # every path below.
+        [[ -n "${_src}" ]] || continue
         if [[ "${_src}" == "${_real}" || "${_src}" == "${_real}/"* ]]; then
             _pins+=(--ro-bind "${_src}" "${BWRAP_ARGS[_i + 2]}")
         elif [[ "${_real}" == "${_src}/"* ]]; then
