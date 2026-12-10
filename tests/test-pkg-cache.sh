@@ -50,7 +50,10 @@ failed() { [[ "$1" -ne 0 ]]; }
 # repository as the working directory, and that must not contain the home.
 T="$(mktemp -d "${TMPDIR:-/tmp}/pkg-cache-test.XXXXXX")"
 trap 'rm -rf "${T}"' EXIT
-mkdir -p "${T}/home" "${T}/work"
+mkdir -p "${T}/home" "${T}/work" "${T}/home/.config/opencode2/opencode"
+# bwopencode2 needs a minimal OpenCode config; a host without
+# /etc/opencode/opencode.json{,c} has none, so the dry runs below bring their own
+echo '{}' > "${T}/home/.config/opencode2/opencode/opencode.json"
 export HOME="${T}/home" XDG_CONFIG_HOME="${T}/home/.config" XDG_DATA_HOME="${T}/home/.local/share" \
     XDG_RUNTIME_DIR="${T}/run"
 _HOME="${HOME}"
@@ -76,19 +79,22 @@ env_has() { # env_has ENTRY: SANDBOX_ENV holds exactly this NAME=VALUE
 }
 nothing_set() { [[ -z "${PKG_CACHE_DIR}" && "${#BWRAP_ARGS[@]}" -eq 0 && "${#SANDBOX_ENV[@]}" -eq 0 ]]; }
 mode_of() { stat -c '%a' -- "$1"; }
-# warns_unused DIR: with BW_PKG_CACHE_DIR=DIR the launch says that the cache is
-# not used, and mounts and sets nothing.  It runs in a subshell so that the
-# setting does not leak into the other checks.
-warns_unused() {
-    local _err
+# refuses DIR: with BW_PKG_CACHE_DIR=DIR the launch stops (exit 1) with an error that
+# names both ways out, and nothing continues.  It runs in a subshell so that the exit
+# and the setting do not reach the other checks.
+refuses() {
+    local _err _rc
     fresh
     _err="$( (
         BW_PKG_CACHE_DIR="$1"
         resolve_pkg_cache_paths
         build_pkg_cache_mounts
-        [[ -z "${PKG_CACHE_DIR}" || "${#BWRAP_ARGS[@]}" -eq 0 ]] || echo "STILL MOUNTED" >&2
+        echo "CONTINUED" >&2
     ) 2>&1 > /dev/null)"
-    [[ "${_err}" == *"package cache not used"* && "${_err}" != *"STILL MOUNTED"* ]]
+    _rc=$?
+    [[ "${_rc}" -eq 1 ]] || return 1
+    [[ "${_err}" == *"Error: the package cache cannot be used"* && "${_err}" == *"BW_PKG_CACHE_DIR=none"* &&
+        "${_err}" != *CONTINUED* ]]
 }
 
 # ── the default location ─────────────────────────────────────────────────
@@ -155,14 +161,14 @@ check 'a credential directory is refused' failed $?
 check 'and so is one inside it' failed $?
 
 mkdir -m 0755 "${T}/loose"
-check 'a base with mode 0755 is not used' warns_unused "${T}/loose"
+check 'a base with mode 0755 stops the launch' refuses "${T}/loose"
 check 'and is not changed' equals "$(mode_of "${T}/loose")" 755
 mkdir "${T}/target"
 ln -s "${T}/target" "${T}/linked"
-check 'a base that is a symlink is not used' warns_unused "${T}/linked"
+check 'a base that is a symlink stops the launch' refuses "${T}/linked"
 check 'and nothing is created behind it' equals "$(ls -A "${T}/target")" ''
 mkdir -m 0777 "${T}/open"
-check 'a base whose parent is missing is not used' warns_unused "${T}/missing/cache"
+check 'a base whose parent is missing stops the launch' refuses "${T}/missing/cache"
 check 'and the parent is not created' missing "${T}/missing"
 
 # how much is checked depends on who chose the directory
@@ -197,13 +203,22 @@ silent_mount() { # silent_mount DIR: created and mounted, and the launch says no
 check 'a chosen base in a private directory is used without a warning' silent_mount "${T}/cache-plain"
 check 'and the cache is there' [ -d "${T}/cache-plain" ]
 # the default is refused in the same place: make the resolved default point there
-fresh
-unset BW_PKG_CACHE_DIR
-resolve_pkg_cache_paths
-PKG_CACHE_BASE="${T}/open/default-cache"
-PKG_CACHE_DIR="${PKG_CACHE_BASE}/g1"
-build_pkg_cache_mounts 2> /dev/null
-check 'the default location is not used in a directory that others can write to' nothing_set
+default_in_open_dir() {
+    local _err _rc
+    _err="$( (
+        fresh
+        unset BW_PKG_CACHE_DIR
+        resolve_pkg_cache_paths
+        PKG_CACHE_BASE="${T}/open/default-cache"
+        PKG_CACHE_DIR="${PKG_CACHE_BASE}/g1"
+        build_pkg_cache_mounts
+        echo "CONTINUED" >&2
+    ) 2>&1 > /dev/null)"
+    _rc=$?
+    [[ "${_rc}" -eq 1 ]] || return 1
+    [[ "${_err}" == *"is not a private or sticky directory"* && "${_err}" != *CONTINUED* ]]
+}
+check 'the default location stops the launch in a directory that others can write to' default_in_open_dir
 check 'and is not created there' missing "${T}/open/default-cache"
 
 # a generation that is, or contains, a blocked location is not mounted
@@ -212,7 +227,31 @@ mkdir -m 0700 "${T}/blocked"
 mkdir -p "${PKG_CACHE_DIR}/store"
 rmdir "${T}/home/.ssh"
 ln -s "${PKG_CACHE_DIR}/store" "${T}/home/.ssh"
-check 'a generation that contains the target of ~/.ssh is not used' warns_unused "${T}/blocked"
+check 'a generation that contains the target of ~/.ssh stops the launch' refuses "${T}/blocked"
+# The launchers run under set -e.  This runs in a fresh bash, because bash ignores set -e
+# inside a function that was called as the condition of an if (as check does), even in a
+# subshell that sets it again.
+errexit_run() { # errexit_run DIR: build under set -e; sets EOUT and ERC
+    EOUT="$(BW_PKG_CACHE_DIR="$1" bash -c '
+        set -euo pipefail
+        source "$1/lib/bwrap_sandbox_lib.sh"
+        _HOME="${HOME}"
+        BWRAP_ARGS=()
+        SANDBOX_ENV=()
+        DRY_RUN=0
+        resolve_pkg_cache_paths
+        build_pkg_cache_mounts
+        echo "CONTINUED binds=${#BWRAP_ARGS[@]} env=${#SANDBOX_ENV[@]}"
+    ' _ "${ROOT}" 2>&1)"
+    ERC=$?
+}
+errexit_run "${T}/errexit-good"
+check 'a usable cache goes on under set -e' equals "${EOUT}" "CONTINUED binds=3 env=3"
+errexit_run "${T}/blocked"
+check 'a refused generation stops a launch that runs under set -e, with the error' \
+    contains "${EOUT}" "Error: the package cache cannot be used"
+check 'and does not go on' absent "${EOUT}" CONTINUED
+check 'with exit status 1' equals "${ERC}" 1
 rm "${T}/home/.ssh"
 
 # ── the whole launch (dry run of bwopencode2) ────────────────────────────
@@ -225,8 +264,9 @@ run() { # run [env VAR=VALUE ...] -- ARGS...: dry-run the launcher; sets OUT, RC
     shift
     OUT="$(cd "${T}/work" && env -u XDG_CACHE_HOME -u PIXI_HOME -u PIXI_CACHE_DIR -u UV_CACHE_DIR \
         -u PIP_CACHE_DIR -u BW_PKG_CACHE_DIR HOME="${T}/home" HARNESS_OC2_BIN=/bin/true \
-        ${_env[@]+"${_env[@]}"} "${HARNESS}" --dry-run --share-net "$@" 2> /dev/null)"
+        ${_env[@]+"${_env[@]}"} "${HARNESS}" --dry-run --share-net "$@" 2> "${T}/err")"
     RC=$?
+    ERR="$(cat "${T}/err")"
 }
 run BW_PKG_CACHE_DIR="${T}/launch" --
 check 'a launch succeeds' rc_is 0
@@ -241,6 +281,15 @@ check 'the sandbox context gives the remedy for a damaged package' contains "${O
 check 'the sandbox context says that HOME is RAM' contains "${OUT}" 'It is backed by RAM'
 # shellcheck disable=SC2016  # the backticks are in the text that is looked for
 check 'the sandbox context lists the variable names' contains "${OUT}" '`PIXI_CACHE_DIR`'
+BW_PKG_CACHE_DIR="${T}/launch-blocked" resolve_pkg_cache_paths
+mkdir -m 0700 "${T}/launch-blocked"
+mkdir -p "${PKG_CACHE_DIR}/store"
+ln -s "${PKG_CACHE_DIR}/store" "${T}/home/.ssh"
+run BW_PKG_CACHE_DIR="${T}/launch-blocked" --
+rm "${T}/home/.ssh"
+check 'a launch with a generation that holds a blocked path stops' rc_is 1
+check 'with the error that names the way out' contains "${ERR}" 'BW_PKG_CACHE_DIR=none'
+check 'and starts nothing' absent "${OUT}" 'PIXI_CACHE_DIR='
 run BW_PKG_CACHE_DIR=none --
 check 'with the cache off the launch succeeds' rc_is 0
 check 'with the cache off PIXI_CACHE_DIR is not set' absent "${OUT}" 'PIXI_CACHE_DIR='

@@ -999,16 +999,20 @@ floating VDI machines it goes with the machine.
 **How the directory is made.** The base is created with mode 0700 if it does
 not exist. It must be a real directory (not a symlink) of your user with mode
 0700, and a generation that is, or contains, a blocked location (for example the
-target of `~/.ssh`) is not mounted. If a check fails, the launch warns
-(`package cache not used: ...`) and goes on without the cache. Nothing is
-created under `--dry-run`, which shows the mount as it would be.
+target of `~/.ssh`) is not mounted. If a check fails, **the launch stops** with
+an error that says why and names the two ways out: set `BW_PKG_CACHE_DIR` to a
+directory of yours, or `BW_PKG_CACHE_DIR=none`. It does not go on without the
+cache: that would put the caches back into RAM, the problem this solves, behind a
+warning that is easy to miss when a full-screen agent starts. Nothing is
+created under `--dry-run`, which shows the mount as it would be (and stops in
+the same cases it can check without creating anything).
 
 How much more is checked depends on who chose the directory:
 
 | | Default `/var/tmp/bw-cache-UID` | A directory in `BW_PKG_CACHE_DIR` |
 | --- | --- | --- |
-| Parent private or sticky (as `/var/tmp` is) | required: otherwise the launch goes on without the cache | not required: the launch warns |
-| Parent does not exist | no cache | no cache |
+| Parent private or sticky (as `/var/tmp` is) | required: otherwise the launch stops | not required: the launch warns and goes on |
+| Parent does not exist | the launch stops | the launch stops |
 
 The default is a predictable name in a directory that every local user can
 write to, so it is used only when nobody else could have made it. A directory

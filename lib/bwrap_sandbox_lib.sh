@@ -4917,15 +4917,19 @@ build_prek_mounts() {
 # is the launcher's own, never the host's: PIXI_CACHE_DIR, UV_CACHE_DIR and
 # PIP_CACHE_DIR are set to it whatever the host sets them to, so a session
 # cannot change what the host's tools later run from.  A directory that cannot
-# be made safe is not used: the launch warns and the tools keep their caches
-# under $HOME, as before.
+# be made safe stops the launch with an error that names the way out
+# (BW_PKG_CACHE_DIR=none keeps the caches under $HOME, as before).
 
-# _pkg_cache_unusable WHY
-#   Warn that the package cache is not used, and fail.
-_pkg_cache_unusable() {
-    echo "Warning: package cache not used: $1." >&2
-    echo "         pixi, uv and pip keep their caches under \$HOME (RAM in the sandbox)." >&2
-    return 1
+# _pkg_cache_refuse WHY
+#   Stop the launch: the package cache cannot be used.  Going on without it
+#   would put the caches back into RAM, the problem the cache exists to solve,
+#   and a warning just before a full-screen agent starts is easy to miss.  The
+#   message names both ways out.
+_pkg_cache_refuse() {
+    echo "Error: the package cache cannot be used: $1." >&2
+    echo "       Set BW_PKG_CACHE_DIR to a directory of yours (mode 0700), or BW_PKG_CACHE_DIR=none to" >&2
+    echo "       keep the pixi, uv and pip caches under \$HOME, which is RAM in the sandbox." >&2
+    exit 1
 }
 
 # _pkg_cache_create
@@ -4934,20 +4938,16 @@ _pkg_cache_unusable() {
 #   parent of the base must be private or sticky (as /var/tmp is), so that
 #   another user cannot have made the base first, or swap it: for the default
 #   location the launch refuses otherwise, for a directory the user chose it
-#   warns.  A parent that does not exist is refused either way.  Nothing is
-#   changed when a check fails.
+#   warns.  A parent that does not exist is refused either way.  A failed check
+#   stops the launch (_pkg_cache_refuse) before anything below it is created.
 _pkg_cache_create() {
     local _base="${PKG_CACHE_BASE}" _parent _st _d
     _parent="${_base%/*}"
     [[ -n "${_parent}" ]] || _parent=/
-    if [[ ! -d "${_parent}" ]]; then
-        _pkg_cache_unusable "${_parent} does not exist"
-        return 1
-    fi
+    [[ -d "${_parent}" ]] || _pkg_cache_refuse "${_parent} does not exist"
     if ! _net_dir_is_trusted_parent "${_parent}"; then
         if [[ "${PKG_CACHE_IS_DEFAULT}" -eq 1 ]]; then
-            _pkg_cache_unusable "${_parent} is not a private or sticky directory of this user or root"
-            return 1
+            _pkg_cache_refuse "${_parent} is not a private or sticky directory of this user or root"
         fi
         echo "Warning: ${_parent}, which holds the package cache, is a symlink or can be written to by other users" >&2
         echo "         (not a private or sticky directory of this user or root).  Anyone who can replace the cache" >&2
@@ -4956,21 +4956,20 @@ _pkg_cache_create() {
     mkdir -m 0700 -- "${_base}" 2> /dev/null || true
     _st="$(stat -c '%u %a' -- "${_base}" 2> /dev/null || true)"
     if [[ ! -d "${_base}" || -L "${_base}" || "${_st}" != "$(id -u) 700" ]]; then
-        _pkg_cache_unusable "${_base} is not a directory of this user with mode 0700"
-        return 1
+        _pkg_cache_refuse "${_base} is not a directory of this user with mode 0700"
     fi
     for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
         if ! mkdir -m 0700 -- "${_d}" 2> /dev/null && [[ ! -d "${_d}" || -L "${_d}" ]]; then
-            _pkg_cache_unusable "cannot create ${_d}"
-            return 1
+            _pkg_cache_refuse "cannot create ${_d}"
         fi
     done
 }
 
 # build_pkg_cache_mounts
 #   Mount the current generation read-write and point the three tools at it.
-#   Under --dry-run nothing is created (a dry run must not change the host) and
-#   the mount is shown as it would be.
+#   Stops the launch when the cache cannot be used (_pkg_cache_refuse), also
+#   under --dry-run, which creates nothing (a dry run must not change the host)
+#   and shows the mount as it would be.
 build_pkg_cache_mounts() {
     local _canon
     [[ -n "${PKG_CACHE_DIR}" ]] || return 0
@@ -4981,13 +4980,10 @@ build_pkg_cache_mounts() {
     _canon="$(readlink -m -- "${PKG_CACHE_DIR}" 2> /dev/null || true)"
     [[ -n "${_canon}" ]] || _canon="${PKG_CACHE_DIR}"
     if _bwrap_bind_blocked "${_canon}"; then
-        _pkg_cache_unusable "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
-        PKG_CACHE_DIR=""
-        return 0
+        _pkg_cache_refuse "${PKG_CACHE_DIR} resolves into or contains a blocked location (${_canon})"
     fi
-    if [[ "${DRY_RUN}" -eq 0 ]] && ! _pkg_cache_create; then
-        PKG_CACHE_DIR=""
-        return 0
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+        _pkg_cache_create
     fi
     BWRAP_ARGS+=(--bind "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}")
     SANDBOX_ENV+=(
