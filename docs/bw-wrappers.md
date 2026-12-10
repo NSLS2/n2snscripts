@@ -1005,9 +1005,11 @@ directory of yours, or `BW_PKG_CACHE_DIR=none`. It does not go on without the
 cache: that would put the caches back into RAM, the problem this solves, behind a
 warning that is easy to miss when a full-screen agent starts. Nothing is
 created under `--dry-run`, which shows the mount as it would be. It makes
-every check that changes nothing (the blocked locations, the parent, and the
-owner, mode and type of a base that exists), so it stops where the real launch
-would; only a failure to create a directory is left for the real launch.
+every check that changes nothing (the blocked locations, the parent, the owner,
+mode and type of a base that exists, and that the generation and its
+subdirectories are plain directories when they exist: a session can leave a
+symlink or a file there), so it stops where the real launch would; only a
+failure to create a directory is left for the real launch.
 
 How much more is checked depends on who chose the directory:
 

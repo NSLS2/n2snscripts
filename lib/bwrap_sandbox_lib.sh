@@ -4949,10 +4949,11 @@ _pkg_cache_base_ok() {
 #   another user cannot have made the base first, or swap it: for the default
 #   location the launch refuses otherwise, for a directory the user chose it
 #   warns.  A base that exists must be a real directory of this user with mode
-#   0700; one that does not exist is created later.  A failed check stops the
-#   launch (_pkg_cache_refuse).
+#   0700; one that does not exist is created later.  The generation and its
+#   subdirectories, when they exist, must be plain directories.  A failed check
+#   stops the launch (_pkg_cache_refuse).
 _pkg_cache_check() {
-    local _parent
+    local _parent _d
     _parent="${PKG_CACHE_BASE%/*}"
     [[ -n "${_parent}" ]] || _parent=/
     [[ -d "${_parent}" ]] || _pkg_cache_refuse "${_parent} does not exist"
@@ -4967,6 +4968,14 @@ _pkg_cache_check() {
     if [[ -e "${PKG_CACHE_BASE}" || -L "${PKG_CACHE_BASE}" ]] && ! _pkg_cache_base_ok; then
         _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
     fi
+    # What a session can leave in the generation it has write access to: a
+    # symlink or a file where a directory belongs.  _pkg_cache_create refuses
+    # it too; a dry run must not say it is fine.
+    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
+        if [[ -e "${_d}" || -L "${_d}" ]] && [[ ! -d "${_d}" || -L "${_d}" ]]; then
+            _pkg_cache_refuse "${_d} exists and is a symlink or not a directory: remove it"
+        fi
+    done
 }
 
 # _pkg_cache_create
@@ -5812,7 +5821,7 @@ _bwrap_context_render() {
     done
     if [[ -n "${PKG_CACHE_DIR}" ]]; then
         _t+="- Package caches: \`PIXI_CACHE_DIR\`, \`UV_CACHE_DIR\` and \`PIP_CACHE_DIR\` point into"
-        _t+=" \`${PKG_CACHE_DIR}\`, on the host's local disk. It outlives the session, is shared by your"
+        _t+=" \`$(_bwrap_context_display "${PKG_CACHE_DIR}")\`, on the host's local disk. It outlives the session, is shared by your"
         _t+=" sandboxes on this host and is separate from the host's own caches; a new directory is started"
         _t+=" about every two weeks. If \`pixi install\` fails with \"failed to link ... No such file or"
         _t+=" directory\", a cached package is damaged: run \`pixi clean cache\`.${_nl}"

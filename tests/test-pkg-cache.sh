@@ -160,6 +160,38 @@ check 'a dry run stops for a base with mode 0755 that exists' refuses_dry_loose
 check 'a dry run stops for a base that is a symlink' refuses_dry_linked
 check 'a dry run stops for a missing parent' refuses_dry_missing
 
+# a session can leave a symlink or a file where a directory belongs
+refuses_gen_symlink() { # the generation itself is a symlink, DRY=$1
+    BW_PKG_CACHE_DIR="${T}/gen-link" resolve_pkg_cache_paths
+    rm -rf "${T}/gen-link"
+    mkdir -m 0700 "${T}/gen-link"
+    mkdir -p "${T}/gen-target"
+    ln -s "${T}/gen-target" "${PKG_CACHE_DIR}"
+    refuses "${T}/gen-link" "$1"
+}
+refuses_sub_file() { # a subdirectory is a regular file, DRY=$1
+    BW_PKG_CACHE_DIR="${T}/sub-file" resolve_pkg_cache_paths
+    rm -rf "${T}/sub-file"
+    mkdir -m 0700 "${T}/sub-file"
+    mkdir -m 0700 "${PKG_CACHE_DIR}"
+    : > "${PKG_CACHE_DIR}/pixi"
+    refuses "${T}/sub-file" "$1"
+}
+refuses_sub_link() { # a subdirectory is a symlink, DRY=$1
+    BW_PKG_CACHE_DIR="${T}/sub-link" resolve_pkg_cache_paths
+    rm -rf "${T}/sub-link"
+    mkdir -m 0700 "${T}/sub-link"
+    mkdir -m 0700 "${PKG_CACHE_DIR}"
+    ln -s "${T}/gen-target" "${PKG_CACHE_DIR}/uv"
+    refuses "${T}/sub-link" "$1"
+}
+check 'a generation that is a symlink stops a dry run' refuses_gen_symlink 1
+check 'and a real launch' refuses_gen_symlink 0
+check 'a subdirectory that is a file stops a dry run' refuses_sub_file 1
+check 'and a real launch' refuses_sub_file 0
+check 'a subdirectory that is a symlink stops a dry run' refuses_sub_link 1
+check 'and a real launch' refuses_sub_link 0
+
 # ── off, and refusals ────────────────────────────────────────────────────
 fresh
 BW_PKG_CACHE_DIR=none resolve_pkg_cache_paths
@@ -307,6 +339,12 @@ check 'and starts nothing' absent "${OUT}" 'PIXI_CACHE_DIR='
 run BW_PKG_CACHE_DIR="${T}/loose-dry" --
 check 'a dry run of a launch stops for a base with mode 0755' rc_is 1
 check 'with the error that names the way out' contains "${ERR}" 'BW_PKG_CACHE_DIR=none'
+# a path in the sandbox context goes through the same cleaning as the others
+run BW_PKG_CACHE_DIR="${T}/we\`ird" --
+CTXLINE="$(grep -F 'Package caches:' <<< "${OUT}")"
+check 'a launch with a backtick in the cache path succeeds' rc_is 0
+check 'the sandbox context shows it with the backtick replaced' contains "${CTXLINE}" "${T}/we?ird"
+check 'and not as it is, which would end the code span' absent "${CTXLINE}" 'we`ird'
 run BW_PKG_CACHE_DIR=none --
 check 'with the cache off the launch succeeds' rc_is 0
 check 'with the cache off PIXI_CACHE_DIR is not set' absent "${OUT}" 'PIXI_CACHE_DIR='
