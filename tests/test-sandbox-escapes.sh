@@ -94,8 +94,9 @@ check 'the .opencode directory is kept outside the data directory' \
 mkdir -p "${DOT%/*}"
 ln -s "${H}" "${DOT}"
 run
-check 'a symlink in its place is not mounted' lacks "${OUT}" "${W}/.opencode"
+check 'a symlink in its place is not mounted' lacks "${OUT}" "--bind ${DOT} "
 check '... with a warning' contains "${ERR}" "is not a plain directory of yours"
+check '... and the repository'"'"'s own .opencode is hidden' contains "${OUT}" "--tmpfs ${W}/.opencode"
 rm "${DOT}"
 
 # ── symlinks in the authoring directories ───────────────────────────────
@@ -113,6 +114,8 @@ ln -s "${H}/repo" "${S}/repo"
 ln -s "${T}/outside" "${S}/outside"
 ln -s "${H}/src/not-a-skill" "${S}/not-a-skill"
 ln -s "${H}/.agents/skills/shared" "${S}/shared"
+mkdir -p "${H}/.agents/agents"
+touch "${H}/.agents/agents/helper.md"
 ln -s "${H}/src/_lib" "${S}/_lib"
 run
 check 'a link to a skill in the home is mounted read-only' \
@@ -139,6 +142,11 @@ check 'a symlinked authoring directory: its agents are mounted read-only' \
     contains "${OUT}" "--ro-bind ${H}/dotfiles/agents/a.md "
 check '... other files are not' lacks "${OUT}" "${H}/dotfiles/agents/b.txt"
 check '... nor the directory as a whole' lacks "${OUT}" "bind ${H}/dotfiles/agents "
+rm "${A}"
+ln -s "${H}/.agents/agents" "${A}"
+run
+check 'one that links into ~/.agents/agents is mounted read-write' \
+    contains "${OUT}" "--bind ${H}/.agents/agents "
 rm "${A}"
 ln -s "${H}/.bashrc.d" "${A}"
 run

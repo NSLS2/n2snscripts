@@ -1295,7 +1295,8 @@ _check_bind_safe() {
 #   config or plugins.  ROOT must be a directory the sandbox never mounts: the
 #   sandbox writes <repo>/.opencode, and a symlink planted in place of a
 #   directory under ROOT would be followed by bwrap at the next launch.  A
-#   directory that is a symlink or not the user's own is not mounted.  A copy
+#   directory that is a symlink or not the user's own is not mounted; an
+#   empty tmpfs hides the repository's own .opencode instead.  A copy
 #   under OLD_ROOT, an earlier location the sandbox could write, is not used
 #   or moved; a note says where it is.
 bind_persistent_dotdir() {
@@ -1306,7 +1307,10 @@ bind_persistent_dotdir() {
     _dir="${_root}/${_hash}"
     if [[ -L "${_root}" || -L "${_dir}" ]] ||
         { [[ -e "${_dir}" ]] && [[ ! -d "${_dir}" || ! -O "${_dir}" ]]; }; then
-        echo "Warning: '${_dir}' is not a plain directory of yours; <repo>/.opencode is not kept." >&2
+        # The repository's own .opencode would show through the working
+        # directory mount: hide it.
+        echo "Warning: '${_dir}' is not a plain directory of yours; <repo>/.opencode is empty and not kept." >&2
+        BWRAP_ARGS+=(--tmpfs "${_GIT_ROOT}/.opencode")
         return 0
     fi
     if [[ -n "${_old_root}" && ! -e "${_dir}" && -e "${_old_root}/${_hash}" ]]; then
@@ -5163,7 +5167,7 @@ _path_visible_from_host() {
 #   gives nothing away.
 _in_authoring_root() {
     case "${1#"${_HOME_CANON}/"}" in
-        .agents/skills | .agents/skills/* | \
+        .agents/skills | .agents/skills/* | .agents/agents | .agents/agents/* | \
             .claude/skills | .claude/skills/* | .claude/agents | .claude/agents/* | \
             .claude/commands | .claude/commands/* | \
             .config/opencode/skills | .config/opencode/skills/* | \
