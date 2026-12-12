@@ -81,6 +81,15 @@ W="${T}/shared/sub"
 run
 check 'a symlinked .git does not make a git root' lacks "${OUT}" "--bind ${T}/shared ${T}/shared"
 check '... only the working directory is mounted' contains "${OUT}" "--bind ${W} ${W}"
+check '... and its .opencode is still the kept one' contains "${OUT}" " ${W}/.opencode"
+check '... not the directory'"'"'s own' lacks "${OUT}" "--bind ${W}/.opencode"
+
+# A .opencode between the git root and the working directory is hidden.
+mkdir -p "${W0}/sub/.opencode"
+W="${W0}/sub"
+run
+check 'a .opencode below the git root is hidden' contains "${OUT}" "--tmpfs ${W0}/sub/.opencode"
+check '... and the git root'"'"'s is the kept one' contains "${OUT}" "${W0}/.opencode"
 W="${W0}"
 run
 
@@ -147,6 +156,11 @@ ln -s "${H}/.agents/agents" "${A}"
 run
 check 'one that links into ~/.agents/agents is mounted read-write' \
     contains "${OUT}" "--bind ${H}/.agents/agents "
+rm "${A}"
+ln -s "${H}/.claude/agents" "${A}"
+run
+check 'a link to a missing authoring directory is not mounted' lacks "${OUT}" "${H}/.claude/agents ${H}/.config"
+check '... with a warning' contains "${ERR}" "which does not exist"
 rm "${A}"
 ln -s "${H}/.bashrc.d" "${A}"
 run

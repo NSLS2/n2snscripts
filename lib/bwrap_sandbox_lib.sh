@@ -1290,27 +1290,33 @@ _check_bind_safe() {
 }
 
 # bind_persistent_dotdir ROOT [OLD_ROOT]
-#   Bind ROOT/<hash of the git root> at <git root>/.opencode: the project's
-#   OpenCode config lives on the host, so repository content cannot inject
-#   config or plugins.  ROOT must be a directory the sandbox never mounts: the
-#   sandbox writes <repo>/.opencode, and a symlink planted in place of a
-#   directory under ROOT would be followed by bwrap at the next launch.  A
-#   directory that is a symlink or not the user's own is not mounted; an
-#   empty tmpfs hides the repository's own .opencode instead.  A copy
-#   under OLD_ROOT, an earlier location the sandbox could write, is not used
-#   or moved; a note says where it is.
+#   Bind ROOT/<hash of the mounted working directory> at <that
+#   directory>/.opencode (the git root, or the working directory outside a
+#   repository): the project's OpenCode config lives on the host, so
+#   repository content cannot inject config or plugins.  A .opencode in a
+#   directory between it and the working directory, where OpenCode also looks,
+#   is hidden by an empty tmpfs.  ROOT must be a directory the sandbox never
+#   mounts: the sandbox writes <repo>/.opencode, and a symlink planted in place
+#   of a directory under ROOT would be followed by bwrap at the next launch.  A
+#   directory that is a symlink or not the user's own is not mounted; an empty
+#   tmpfs hides the repository's own .opencode instead.  A copy under
+#   OLD_ROOT, an earlier location the sandbox could write, is not used or
+#   moved; a note says where it is.
 bind_persistent_dotdir() {
-    local _root="$1" _old_root="${2:-}" _hash _dir
-    [[ -n "${_GIT_ROOT}" ]] || return 0
-    _hash="$(printf '%s' "${_GIT_ROOT}" | sha256sum)"
+    local _root="$1" _old_root="${2:-}" _top="${_BIND_DIR}" _hash _dir _up
+    _up="${_PWD}"
+    while [[ "${_up}" == "${_top}/"* ]]; do
+        [[ ! -e "${_up}/.opencode" && ! -L "${_up}/.opencode" ]] ||
+            BWRAP_ARGS+=(--tmpfs "${_up}/.opencode")
+        _up="$(dirname -- "${_up}")"
+    done
+    _hash="$(printf '%s' "${_top}" | sha256sum)"
     _hash="${_hash:0:16}"
     _dir="${_root}/${_hash}"
     if [[ -L "${_root}" || -L "${_dir}" ]] ||
         { [[ -e "${_dir}" ]] && [[ ! -d "${_dir}" || ! -O "${_dir}" ]]; }; then
-        # The repository's own .opencode would show through the working
-        # directory mount: hide it.
         echo "Warning: '${_dir}' is not a plain directory of yours; <repo>/.opencode is empty and not kept." >&2
-        BWRAP_ARGS+=(--tmpfs "${_GIT_ROOT}/.opencode")
+        BWRAP_ARGS+=(--tmpfs "${_top}/.opencode")
         return 0
     fi
     if [[ -n "${_old_root}" && ! -e "${_dir}" && -e "${_old_root}/${_hash}" ]]; then
@@ -1318,7 +1324,7 @@ bind_persistent_dotdir() {
     fi
     # The host mkdir is skipped on --dry-run (no host-state changes).
     [[ "${DRY_RUN}" -ne 0 ]] || mkdir -p -- "${_dir}"
-    BWRAP_ARGS+=(--bind "${_dir}" "${_GIT_ROOT}/.opencode")
+    BWRAP_ARGS+=(--bind "${_dir}" "${_top}/.opencode")
 }
 
 # _check_dir_safe PATH CONTEXT
@@ -5285,6 +5291,11 @@ _mount_authoring_dir() {
     # Created only at its own path, never at the end of a symlink.
     if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 && "${_canon}" == "${_expect}" ]]; then
         mkdir -p -- "${_canon}"
+    fi
+
+    if [[ ! -d "${_canon}" && "${_canon}" != "${_expect}" ]]; then
+        echo "Warning: ${_kind} directory '${_src}' is a link to '${_canon}', which does not exist; not mounted." >&2
+        return 0
     fi
 
     _emit_home_intermediate_dirs "${_dir}" inclusive

@@ -1357,7 +1357,7 @@ binary path there too, not `opencode2`.
 | `~/.cache/opencode2/opencode` | `~/.cache/opencode` | read-write (provider npm packages install here) |
 | (none) | `~/.local/state/opencode` | not persisted (ephemeral), except the next row |
 | `~/.local/state/opencode2/opencode/latest/tui` | `~/.local/state/opencode/latest/tui` | read-write (TUI plugin storage: dismissed onboarding boxes, tab layout) |
-| `<data dir>.project-dotfiles/<hash>` | `<repo>/.opencode` | persistent copy next to the host data dir (never inside it, which the sandbox writes), so repository content cannot inject config or plugins; a symlink there is refused. Copies from before this location (`<data dir>/project-dotfiles/<hash>`) are not moved over, because the sandbox could write them: check one and move it yourself if you need it |
+| `<data dir>.project-dotfiles/<hash>` | `<repo>/.opencode` | persistent copy next to the host data dir (never inside it, which the sandbox writes), so repository content cannot inject config or plugins. `<repo>` is the git root, or the working directory outside a repository; a `.opencode` in a directory between it and the working directory is hidden by an empty directory. A symlink there is refused, and the project's own `.opencode` is then hidden. Copies from before this location (`<data dir>/project-dotfiles/<hash>`) are not moved over, because the sandbox could write them: check one and move it yourself if you need it |
 | `/etc/opencode/opencode.json{,c}`, `skills`, `agents`, `commands`, `plugins` | same | read-only, when present |
 
 The whole data directory is bound because the OpenCode 2 layout (database with
