@@ -5278,7 +5278,8 @@ _mount_authoring_dir() {
         _bind=--ro-bind
     fi
 
-    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 && "${_bind}" == --bind ]]; then
+    # Created only at its own path, never at the end of a symlink.
+    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 && "${_canon}" == "${_expect}" ]]; then
         mkdir -p -- "${_canon}"
     fi
 
@@ -5292,7 +5293,8 @@ _mount_authoring_dir() {
             [[ -e "${_entry}" ]] || continue
             _real="$(readlink -f -- "${_entry}" 2> /dev/null || true)"
             if [[ -z "${_real}" ]] || ! _authoring_link_ok "${_real}" "${_kind}"; then
-                echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
+                [[ ! -L "${_entry}" ]] ||
+                    echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
                 continue
             fi
             BWRAP_ARGS+=(--ro-bind "${_real}" "${_dir}/${_entry##*/}")

@@ -1166,7 +1166,10 @@ and ccache), which stay shared with the host.
   directories (`~/first/../common.conf` and `~/second/../common.conf` both
   work), even when they name the same file; identical mounts are emitted once.
 - **A directory that contains a blocked location is refused.** The working
-  directory (the git root when inside a repository), `--ro-path` and
+  directory (the git root when inside a repository: the nearest directory above
+  it holding a `.git` that is yours and not a symlink, in a directory you own; a
+  repository owned by someone else is not a root, even with `safe.directory`
+  set), `--ro-path` and
   `--rw-path` are checked on their canonical path: besides `$HOME`, its
   ancestors and anything inside a blocked tree, a directory that contains a
   blocked location that exists is refused with `Error: <context> '<dir>'
