@@ -318,6 +318,7 @@ class IdentityPathTests(unittest.TestCase):
             timeout=30,
         )
 
+    @unittest.skipIf(os.getuid() == 0, "as root the identity map keeps the command's capabilities")
     def test_rules_load_and_the_command_has_no_capabilities(self):
         with tempfile.TemporaryDirectory() as d:
             # A wrapper that records the capabilities nft runs with.
