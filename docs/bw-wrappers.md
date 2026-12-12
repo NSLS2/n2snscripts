@@ -26,6 +26,9 @@ option list; the tables below summarise the common surface.
   namespaces on the host. Without them the wrappers stop (exit status 3)
   unless run with `--share-net` (see [Network](#network)). `ss` (iproute) is
   used to find busy ports for `--publish`.
+- For the [outbound filter](#outbound-filter): `nft` (package `nftables`).
+  Without it the wrappers stop (exit status 3) unless run with
+  `--net-allow-all`.
 - For the [network log](#network-log): `systemd-cat` (systemd) with a running
   journal, or `logger` (util-linux) with `/dev/log`. Without either the
   wrappers warn and run without the log. Python 3.6+ (standard library) to
@@ -114,6 +117,7 @@ Every `bw*` wrapper accepts these options:
 | `--host-port PORT[:SANDBOXPORT]` | Make the host's `127.0.0.1:PORT` reachable in the sandbox at `127.0.0.1:SANDBOXPORT`, which it then takes. May be repeated (pasta only) |
 | `--share-net` | Share the host network instead of a private namespace (the behaviour before private namespaces); not with the forwarding options |
 | `--net-backend pasta\|slirp4netns` | Use only this backend for the private namespace (normally pasta, else slirp4netns) |
+| `--net-allow-all` | Lift the outbound port filter: by default the sandbox reaches only DNS, TCP 80, 443 and 636 and UDP 443. See [Outbound filter](#outbound-filter) |
 
 `--ro-path` and `--rw-path` may be nested: a path nested under another
 overrides it, so `--rw-path DIR --ro-path DIR/sub` mounts `DIR` read-write but
@@ -374,8 +378,9 @@ backend:
 
 So sandboxes are isolated by default, with one explicit escape hatch.
 
-- **Outbound connections work** (model gateway, package installs, docs). Egress
-  is not filtered.
+- **Outbound connections reach only DNS, TCP 80, 443 and 636 and UDP 443**
+  (model gateway, package installs, docs, LDAPS, HTTP/3), whatever the
+  address. See [Outbound filter](#outbound-filter); `--net-allow-all` lifts it.
 - **The host's loopback is unreachable.** Services bound to `127.0.0.1` on the
   host (OpenCode's own server, language servers, CUPS, local databases, Tiled
   or queueserver dev instances, other users' sessions) cannot be reached from
@@ -422,6 +427,39 @@ nameservers are supported; the wrapper warns when the host has none. The host's
 search domains are not passed on, so use fully qualified names. `/etc/hosts` is
 the host's file.
 
+### Outbound filter
+
+Unless `--net-allow-all` is given, the sandbox's network namespace has an
+nftables output chain that lets out only:
+
+- loopback, and replies to connections made to the sandbox (`--publish`);
+- DNS (TCP and UDP 53) to the backend's DNS address (`169.254.1.1` with pasta,
+  `192.168.254.3` with slirp4netns), and so through the DNS relay;
+- TCP 80, 443 and 636 (LDAPS) and UDP 443 (HTTP/3), to any address.
+
+Everything else is dropped. A TCP connection to another port fails at once
+with "No route to host" (the chain rejects it rather than letting it time
+out), a UDP datagram with "Operation not permitted". ICMP (`ping`) is
+dropped. The [sandbox context file](#sandbox-context) tells the agent that
+such an error is the filter, the launch line says `outbound: ...`, and the
+start record of the [network log](#network-log) has `filter=`. A blocked
+connection never reaches the backend, so it is not in the flow log.
+
+The ruleset is loaded before bwrap starts, by a process that holds
+`CAP_NET_ADMIN` in the user namespace that owns the network namespace: with
+pasta the descriptor relay (uid 0 there), with slirp4netns the identity mapper,
+which hands the capability to its `nft` child as an ambient capability because
+its own do not survive an exec under its map. The sandbox runs in a user
+namespace nested below that one and has no capability over the network
+namespace, so the agent cannot list, change or remove the rules. The launch
+needs `nft` (package `nftables`, in `/usr/sbin`); without it, or if the rules
+cannot be loaded, it stops (exit 3, or 126 from the relay) and names
+`--net-allow-all`. `--dry-run` prints the ruleset. With `--share-net` there is
+no namespace and no filter.
+
+This is a port filter, not an allowlist of sites: port 443 reaches every
+address, and DNS can still carry data out.
+
 ### Lustre clients
 
 pasta's tap device is named `sbx0` (`-I sbx0`, on every host whose pasta has
@@ -467,7 +505,7 @@ sandbox `BWRAP_NET_PUBLISH`, `BWRAP_NET_PUBLISH_ADDR` and
 `BWRAP_NET_HOST_PORTS` hold the same information.
 
 ```text
-bwopencode2: network: private namespace (pasta); publish address 127.65.81.1
+bwopencode2: network: private namespace (pasta); outbound: DNS, TCP 80, 443, 636, UDP 443; publish address 127.65.81.1
 bwopencode2: publish    http://127.65.81.1:8000/  ->  sandbox :8000  (bind 0.0.0.0 inside)
 bwopencode2: host-port  host 127.0.0.1:5432  ->  sandbox 127.0.0.1:5432  (host service sees a loopback client)
 ```
@@ -535,7 +573,7 @@ change them, and they are the data needed for a later egress allowlist.
 
 | Record | Content |
 | --- | --- |
-| start | `event=start session=ID launcher=... user=NAME uid=... pid=... backend=... flows=logged\|unavailable pasta=VERSION publish=ADDR:PORTS host_ports=... dir=...` |
+| start | `event=start session=ID launcher=... user=NAME uid=... pid=... backend=... flows=logged\|unavailable pasta=VERSION filter=tcp:80,443,636/udp:443\|off publish=ADDR:PORTS host_ports=... dir=...` |
 | dns | `session=ID user=NAME dns domain=github.com type=A proto=udp rcode=NOERROR answers=140.82.112.21`, plus `cname=...` when the answer went through aliases, and `blocked=1` when the relay refused the name (see below) |
 | open | `session=ID user=NAME flow=7 open proto=tcp dir=out src=ADDR:PORT dst=140.82.112.21:443 domain=github.com t=21.359` |
 | close | `session=ID user=NAME flow=7 close proto=tcp dir=out dst=140.82.112.21:443 domain=github.com t=33.770 secs=12.411` |

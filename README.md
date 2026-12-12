@@ -78,6 +78,8 @@ Add those three exports to your `~/.bashrc` or `~/.zshrc` for persistence.
   with `/dev/net/tun` and unprivileged user namespaces, for the private network
   namespace of the `bw*` wrappers; without either they stop unless run with
   `--share-net`
+- `nft` (package `nftables`) for the `bw*` wrappers' outbound port filter;
+  without it they stop unless run with `--net-allow-all`
 - `systemd-cat` (with a running journal) or `logger`, for the `bw*` wrappers'
   always-on network log (tag `bwrap-net`); without either they warn and run
   without it
@@ -119,6 +121,7 @@ Common wrapper options:
 | `--host-port PORT[:SANDBOXPORT]` | Make the host's `127.0.0.1:PORT` reachable in the sandbox at `127.0.0.1:SANDBOXPORT` (pasta only) |
 | `--share-net` | Share the host network instead of a private namespace (the behaviour before private namespaces) |
 | `--net-backend pasta\|slirp4netns` | Use only this network backend |
+| `--net-allow-all` | Lift the outbound port filter (by default only DNS, TCP 80, 443 and 636 and UDP 443 get out) |
 
 `bwclaude` also supports `--debug`. `bwopencode2` has no `--init-auth` (sign-in
 persists in its data directory), always runs OpenCode 2 with `--standalone`

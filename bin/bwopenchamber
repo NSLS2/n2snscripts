@@ -153,6 +153,10 @@ parse_wrapper_args() {
                 net_set_share
                 shift
                 ;;
+            --net-allow-all)
+                net_set_allow_all
+                shift
+                ;;
             --net-backend)
                 if [[ $# -lt 2 ]]; then
                     echo "Error: --net-backend requires pasta or slirp4netns." >&2
@@ -233,6 +237,8 @@ Wrapper options:
                   the host's loopback too, behind its own random password.
   --net-backend pasta|slirp4netns
                   Use only this backend for the private network.
+  --net-allow-all Lift the outbound port filter (by default only DNS, TCP
+                  80, 443 and 636 and UDP 443 get out).
   --n2c-token NAME
                   Mount the N2C access token NAME (read-only) so skills inside
                   the sandbox can call NSLS-II APIs.  May be repeated; `all`

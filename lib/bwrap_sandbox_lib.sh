@@ -24,10 +24,10 @@
 #   - main() orchestrating the build sequence — must call build_extra_path_mounts
 #     after build_dynamic_tool_mounts, detect_net_capabilities after
 #     detect_kernel_capabilities, and build_net_isolation after build_etc_mounts
-#   - --publish / --publish-addr / --host-port / --share-net / --net-backend in
-#     parse_wrapper_args, through net_add_publish, net_set_publish_addr,
-#     net_add_host_port, net_set_share and net_set_backend; net_print_help in
-#     show_help
+#   - --publish / --publish-addr / --host-port / --share-net / --net-backend /
+#     --net-allow-all in parse_wrapper_args, through net_add_publish,
+#     net_set_publish_addr, net_add_host_port, net_set_share, net_set_backend
+#     and net_set_allow_all; net_print_help in show_help
 #
 # Usage (in tool wrapper scripts):
 #   SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
@@ -74,7 +74,8 @@ EXTRA_RW_PATHS=()
 # arguments by build_net_isolation.  NET_SHARE=1 (--share-net) keeps the
 # sandbox on the host network; NET_BACKEND_FORCE (--net-backend) restricts the
 # choice to one backend.  NET_PUBLISH and NET_HOST_PORTS hold validated specs
-# "PORTS[:SANDBOXPORTS]" (PORTS is N or LOW-HIGH).
+# "PORTS[:SANDBOXPORTS]" (PORTS is N or LOW-HIGH).  NET_FILTER=0
+# (--net-allow-all) lifts the outbound port filter (see "Outbound filter").
 NET_PUBLISH=()
 NET_PUBLISH_ADDR=""
 # Set (to the option's name) when a launcher fixes NET_PUBLISH_ADDR itself
@@ -83,6 +84,7 @@ NET_PUBLISH_ADDR_FIXED_BY=""
 NET_HOST_PORTS=()
 NET_SHARE=0
 NET_BACKEND_FORCE=""
+NET_FILTER=1
 PASTA_ARGS=()
 
 # N2C access tokens requested with --n2c-token (names, or "all").
@@ -2477,7 +2479,8 @@ Network: the sandbox has its own network namespace (pasta, package passt,
 or else slirp4netns).  On a host with Lustre networking loaded pasta is used
 only if it has --ns-ifname (its tap device is then named sbx0, so that it
 cannot take the host's Lustre network down); otherwise slirp4netns is.
-Outbound connections work as on the host; services on the host's loopback
+Outbound connections reach DNS, TCP 80, 443 and 636 and UDP 443 (see
+--net-allow-all below); services on the host's loopback
 (127.0.0.1) are NOT reachable, and nothing the agent listens on is reachable
 from the host, unless opened below.  If no private network namespace can be
 set up, the launch stops (exit 3) unless --share-net is given.  Every session
@@ -2510,6 +2513,12 @@ in 1024-65535; N or LOW-HIGH ranges are accepted.
                   loopback client and may trust it.  May be repeated.
                   Refused: 631 (CUPS), 2375-2376 (Docker), 6000-6063 (X11),
                   41112 (Tailscale), 49374 (OpenCode 2 service).
+  --net-allow-all Lift the outbound port filter.  Without this option the
+                  sandbox reaches only DNS (through the backend), TCP ports
+                  80, 443 and 636 and UDP port 443; other connections fail at
+                  once (TCP: "No route to host", UDP: "Operation not
+                  permitted").  The filter is an nftables ruleset in the
+                  sandbox's network namespace, which the agent cannot change.
 
 NET_HELP_EOF
 }
@@ -2561,6 +2570,78 @@ net_set_backend() {
 #   --share-net: share the host network, without a private namespace.
 net_set_share() {
     NET_SHARE=1
+}
+
+# net_set_allow_all
+#   --net-allow-all: no outbound port filter.
+net_set_allow_all() {
+    NET_FILTER=0
+}
+
+# ── Outbound filter ──────────────────────────────────────────────
+# Unless --net-allow-all is given, the sandbox's network namespace gets an
+# nftables output chain that lets through only loopback, replies, DNS to the
+# backend's DNS address and the ports below; the rest is dropped (TCP is
+# rejected, so connect() fails at once instead of timing out).  The rules are
+# loaded by a process that holds CAP_NET_ADMIN in the user namespace that owns
+# the network namespace, before bwrap starts: with pasta the descriptor relay
+# (uid 0 there, entry `2 nft NFT`), with slirp4netns the identity mapper
+# (--nft NFT; its capabilities do not survive an exec, so it hands
+# CAP_NET_ADMIN to the nft child as an ambient capability).  The sandbox runs
+# in a user namespace nested below that one and has no capability over the
+# network namespace, so it cannot change or remove the rules.  The ruleset
+# travels in _BWRAP_NET_FILTER, which both remove before their exec.
+_NET_FILTER_TCP="80, 443, 636"
+_NET_FILTER_UDP="443"
+_NFT_BIN=""
+
+# _net_filter_rules DNS
+#   Print the nftables ruleset for a sandbox whose DNS server is DNS.
+_net_filter_rules() {
+    cat << EOF
+table inet bwrap_filter {
+    chain output {
+        type filter hook output priority filter; policy drop;
+        oif "lo" accept
+        ct state established,related accept
+        ip daddr $1 meta l4proto { tcp, udp } th dport 53 accept
+        tcp dport { ${_NET_FILTER_TCP} } accept
+        udp dport { ${_NET_FILTER_UDP} } accept
+        meta l4proto tcp reject with icmpx admin-prohibited
+    }
+}
+EOF
+}
+
+# _net_filter_setup DNS
+#   With the filter on, find nft (exit 3 without it, outside --dry-run), set
+#   _NET_FILTER_RULES and, with pasta, add the relay's nft entry first.
+_NET_FILTER_RULES=""
+_net_filter_setup() {
+    _NET_FILTER_RULES=""
+    [[ "${NET_FILTER}" -eq 1 ]] || return 0
+    _NFT_BIN="$(PATH="/usr/sbin:/sbin:${PATH}" command -v nft 2> /dev/null || true)"
+    if [[ -z "${_NFT_BIN}" ]]; then
+        if [[ "${DRY_RUN}" -eq 0 ]]; then
+            echo "Error: ${0##*/}: nft (package nftables) is needed for the outbound port filter; --net-allow-all starts without it." >&2
+            exit 3
+        fi
+        _NFT_BIN=nft
+    fi
+    _NET_FILTER_RULES="$(_net_filter_rules "$1")"
+    if [[ "${_NET_BACKEND}" == pasta ]]; then
+        _BWRAP_FD_RELAY=(2 nft "${_NFT_BIN}" ${_BWRAP_FD_RELAY[@]+"${_BWRAP_FD_RELAY[@]}"})
+    fi
+}
+
+# _net_filter_summary
+#   Print what the filter lets out, or "all" with --net-allow-all.
+_net_filter_summary() {
+    if [[ "${NET_FILTER}" -eq 1 ]]; then
+        printf 'DNS, TCP %s, UDP %s' "${_NET_FILTER_TCP}" "${_NET_FILTER_UDP}"
+    else
+        printf 'all (--net-allow-all)'
+    fi
 }
 
 # _net_forward_options
@@ -2940,6 +3021,11 @@ _net_log_record() {
             _r+=" dns=unavailable"
         fi
         [[ -z "${_NET_LOG_PASTA_VERSION}" ]] || _r+=" pasta=${_NET_LOG_PASTA_VERSION}"
+        if [[ "${_NET_PRIVATE}" -eq 1 && "${NET_FILTER}" -eq 1 ]]; then
+            _r+=" filter=tcp:${_NET_FILTER_TCP//, /,}/udp:${_NET_FILTER_UDP//, /,}"
+        elif [[ "${_NET_PRIVATE}" -eq 1 ]]; then
+            _r+=" filter=off"
+        fi
         [[ -z "${_NET_PUBLISH_ADDR_EFFECTIVE}" ]] || _r+=" publish=${_NET_PUBLISH_ADDR_EFFECTIVE}:$(_net_join ${NET_PUBLISH[@]+"${NET_PUBLISH[@]}"})"
         for _i in ${NET_HOST_PORTS[@]+"${NET_HOST_PORTS[@]}"}; do _hp+="${_hp:+,}${_i}"; done
         [[ -z "${_hp}" ]] || _r+=" host_ports=${_hp}"
@@ -3374,14 +3460,23 @@ _NET_NS_ROOT_MAPPED=0
 #
 # A new network namespace starts with lo down.  slirp4netns brings lo up too
 # (configure_network), but only once it has started, after this exec.
+#
+# With "--nft NFT" it loads the outbound filter (see "Outbound filter") from
+# _BWRAP_NET_FILTER, for the same reason here: the nft child gets
+# CAP_NET_ADMIN as an ambient capability (inheritable, then raised), which
+# this process keeps out of its own exec.
 _NET_NS_IDENTITY='
 import ctypes, fcntl, os, socket, struct, sys
 CLONE_NEWUSER, CLONE_NEWNET = 0x10000000, 0x40000000
 SIOCSIFFLAGS, IFF_UP, IFF_RUNNING = 0x8914, 0x1, 0x40
+CAP_NET_ADMIN, PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE = 12, 47, 2
 argv = sys.argv[1:]
-dns = None
+dns = nft = None
 if argv[:1] == ["--dns"]:
     dns, argv = (argv[1], int(argv[2]), int(argv[3]), int(argv[4])), argv[5:]
+if argv[:1] == ["--nft"]:
+    nft, argv = argv[1], argv[2:]
+rules = os.environ.pop("_BWRAP_NET_FILTER", "")
 cmd = argv[1:] if argv[:1] == ["--"] else argv
 uid, gid = os.getuid(), os.getgid()
 libc = ctypes.CDLL(None, use_errno=True)
@@ -3411,6 +3506,36 @@ if dns is not None:
         os.dup2(tcp.fileno(), tcp_fd)
     except OSError as e:
         sys.exit("netns: DNS relay sockets (%s:%d) failed: %s" % (addr, port, e))
+if nft is not None:
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(w)
+            os.dup2(r, 0)
+            hdr = struct.pack("Ii", 0x20080522, 0)
+            caps = ctypes.create_string_buffer(24)
+            if libc.capget(hdr, caps) != 0:
+                raise OSError(ctypes.get_errno(), "capget")
+            c = list(struct.unpack("6I", caps.raw))
+            c[2] |= 1 << CAP_NET_ADMIN
+            if libc.capset(hdr, struct.pack("6I", *c)) != 0:
+                raise OSError(ctypes.get_errno(), "capset")
+            if libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, CAP_NET_ADMIN, 0, 0) != 0:
+                raise OSError(ctypes.get_errno(), "ambient capability")
+            os.execv(nft, [nft, "-f", "-"])
+        except OSError as e:
+            sys.stderr.write("netns: running %s failed: %s\n" % (nft, e))
+        os._exit(127)
+    os.close(r)
+    try:
+        with os.fdopen(w, "w") as f:
+            f.write(rules)
+    except OSError:
+        pass  # nft stopped reading; its exit status says why
+    _, status = os.waitpid(pid, 0)
+    if status != 0:
+        sys.exit("netns: the outbound filter could not be loaded (%s); --net-allow-all starts without it" % nft)
 os.execvp(cmd[0], cmd)
 '
 
@@ -4370,6 +4495,7 @@ build_net_isolation() {
         echo "Warning: /etc/resolv.conf has no IPv4 nameserver: name resolution will not work in the sandbox." >&2
     fi
     _NET_DNS_EFFECTIVE="${_dns}"
+    _net_filter_setup "${_dns}"
     _resolv="nameserver ${_dns}"$'\n'"options edns0"
     if [[ "${_NET_DNS_RELAY}" -eq 1 ]]; then
         # The DNS relay first (logged); the backend's address second, which a
@@ -4409,7 +4535,7 @@ _net_print_report() {
         return 0
     fi
     if [[ ${_n_fwd} -gt 0 || -t 2 ]]; then
-        _line="${_launcher}: network: private namespace (${_NET_BACKEND})"
+        _line="${_launcher}: network: private namespace (${_NET_BACKEND}); outbound: $(_net_filter_summary)"
         [[ -z "${_NET_PUBLISH_ADDR_EFFECTIVE}" ]] || _line+="; publish address ${_NET_PUBLISH_ADDR_EFFECTIVE}"
         printf '%s\n' "${_line}" >&2
     fi
@@ -5619,7 +5745,13 @@ _bwrap_context_network() {
         return 0
     fi
     _t+="This sandbox has its own network namespace (${_NET_BACKEND})."
-    _t+=" Outbound connections work and leave from the host's address;"
+    if [[ "${NET_FILTER}" -eq 1 ]]; then
+        _t+=" Outbound connections leave from the host's address, but only to TCP ports ${_NET_FILTER_TCP} and UDP port ${_NET_FILTER_UDP}"
+        _t+=" (a firewall in the namespace that you cannot change; every other port fails at once, TCP with \"No route to host\","
+        _t+=" UDP with \"Operation not permitted\": that is the filter, not the remote service, and only the user can lift it, with \`--net-allow-all\`);"
+    else
+        _t+=" Outbound connections work and leave from the host's address;"
+    fi
     if [[ "${_NET_DNS_RELAY}" -eq 1 ]]; then
         _t+=" DNS goes to \`${_NET_DNS_RELAY_ADDR}\`, a relay that logs each lookup, and on to \`${_NET_DNS_EFFECTIVE}\`, which is forwarded to the host's resolver."
     else
@@ -5972,9 +6104,13 @@ _bwrap_toml_string() {
 #              first lookups are logged too.  UDPFD and TCPFD are sockets
 #              already bound (slirp4netns) or "-" (pasta: the relay binds);
 #              the relay closes its own copies afterwards.
-# Every walker of _BWRAP_FD_RELAY (_bwrap_fd_data_numbers) must step over
-# exactly as many words per entry as the shim shifts: data 2, spawn 8, the
-# rest 3.
+# With pasta the outbound filter (see "Outbound filter") adds one more:
+#   nft NFT    the relay loads the ruleset in _BWRAP_NET_FILTER with
+#              `NFT -f -`, its output on the descriptor, and stops (126) if
+#              that fails.
+# Every walker of _BWRAP_FD_RELAY (_bwrap_fd_data_numbers, print_dry_run)
+# must step over exactly as many words per entry as the shim shifts: data 2,
+# spawn 8, the rest 3.
 
 # _bwrap_fd_check_room
 #   Exit 1 when the reserved numbers would reach _NET_FD_DNS_UDP, above which
@@ -6062,6 +6198,13 @@ while [[ $# -gt 0 && "$1" != -- ]]; do
             [[ "$7" == - ]] || eval "exec $7<&- $8<&-"
             shift 8
             ;;
+        nft)
+            "$3" -f - <<< "${_BWRAP_NET_FILTER}" >&"$1" 2>&"$1" || {
+                echo "$0: the outbound filter could not be loaded ($3); --net-allow-all starts without it" >&2
+                exit 126
+            }
+            shift 3
+            ;;
         *)
             echo "$0: bad relay entry: $2" >&2
             exit 126
@@ -6069,7 +6212,7 @@ while [[ $# -gt 0 && "$1" != -- ]]; do
     esac
 done
 shift
-unset _v SHLVL
+unset _v SHLVL _BWRAP_NET_FILTER
 exec "$@"
 '
 
@@ -6320,6 +6463,7 @@ print_dry_run() {
     for _n in ${_BWRAP_FD_DATA_NUMS[@]+"${_BWRAP_FD_DATA_NUMS[@]}"}; do
         printf "  _BWRAP_FD_DATA_%s='<%s, shown below>' \\\\\n" "${_n}" "${_BWRAP_FD_LABEL["${_n}"]}"
     done
+    [[ -z "${_NET_FILTER_RULES}" ]] || printf "  _BWRAP_NET_FILTER='<outbound filter, shown below>' \\\\\n"
     local _p=0
     [[ "${_NET_BACKEND}" != pasta ]] || printf "  %s \\\\\n" "${_PASTA_BIN}"
     while [[ "${_NET_BACKEND}" == pasta && ${_p} -lt ${#PASTA_ARGS[@]} ]]; do
@@ -6341,13 +6485,14 @@ print_dry_run() {
             printf "    --dns %s %s %s %s \\\\\n" "${_NET_DNS_RELAY_ADDR}" \
                 "${_NET_DNS_RELAY_PORT}" "${_NET_FD_DNS_UDP}" "${_NET_FD_DNS_TCP}"
         fi
+        [[ -z "${_NET_FILTER_RULES}" ]] || printf "    --nft %q \\\\\n" "${_NFT_BIN}"
         printf "    -- \\\\\n"
     fi
     printf "  %s -c '<_BWRAP_FD_RELAY_SHIM from bwrap_sandbox_lib.sh>' bwrap-fd-relay \\\\\n" "${_BASH_BIN}"
     local _r=0
     while [[ ${_r} -lt ${#_BWRAP_FD_RELAY[@]} ]]; do
-        if [[ "${_BWRAP_FD_RELAY[$((_r + 1))]}" == file ]]; then
-            printf "    %s file %q \\\\\n" "${_BWRAP_FD_RELAY[${_r}]}" "${_BWRAP_FD_RELAY[$((_r + 2))]}"
+        if [[ "${_BWRAP_FD_RELAY[$((_r + 1))]}" == file || "${_BWRAP_FD_RELAY[$((_r + 1))]}" == nft ]]; then
+            printf "    %s %s %q \\\\\n" "${_BWRAP_FD_RELAY[${_r}]}" "${_BWRAP_FD_RELAY[$((_r + 1))]}" "${_BWRAP_FD_RELAY[$((_r + 2))]}"
             _r=$((_r + 3))
         else
             printf "    %s data \\\\\n" "${_BWRAP_FD_RELAY[${_r}]}"
@@ -6390,6 +6535,10 @@ print_dry_run() {
     printf "\n"
     [[ "${_NET_BACKEND}" != slirp4netns ]] || _net_slirp_print_dry_run
     _net_log_print_dry_run
+    if [[ -n "${_NET_FILTER_RULES}" ]]; then
+        printf '\n# Outbound filter, loaded with %s -f - before bwrap starts (_BWRAP_NET_FILTER):\n#\n' "${_NFT_BIN}"
+        printf '%s\n' "${_NET_FILTER_RULES}" | sed 's/^/# /; s/ *$//'
+    fi
     for _n in ${_BWRAP_FD_DATA_NUMS[@]+"${_BWRAP_FD_DATA_NUMS[@]}"}; do
         printf '\n# Descriptor %s, filled by the relay with the %s:\n#\n' "${_n}" "${_BWRAP_FD_LABEL["${_n}"]}"
         printf '%s\n' "${_BWRAP_FD_DATA["${_n}"]}" | sed 's/^/# /; s/ *$//'
@@ -6433,12 +6582,14 @@ launch_sandbox() {
             _net_prefix+=(--dns "${_NET_DNS_RELAY_ADDR}" "${_NET_DNS_RELAY_PORT}"
                 "${_NET_FD_DNS_UDP}" "${_NET_FD_DNS_TCP}")
         fi
+        [[ -z "${_NET_FILTER_RULES}" ]] || _net_prefix+=(--nft "${_NFT_BIN}")
         _net_prefix+=(--)
     fi
     _bwrap_fd_data_numbers
     for _n in ${_BWRAP_FD_DATA_NUMS[@]+"${_BWRAP_FD_DATA_NUMS[@]}"}; do
         _data_env+=("_BWRAP_FD_DATA_${_n}=${_BWRAP_FD_DATA["${_n}"]}")
     done
+    [[ -z "${_NET_FILTER_RULES}" ]] || _data_env+=("_BWRAP_NET_FILTER=${_NET_FILTER_RULES}")
 
     [[ "${_NET_BACKEND}" != slirp4netns ]] || _net_slirp_start
     # Before stderr goes to the log FIFO below, so the holder never has it.

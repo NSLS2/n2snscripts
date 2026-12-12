@@ -1,0 +1,251 @@
+"""Tests for the outbound filter in lib/bwrap_sandbox_lib.sh ("Outbound filter").
+
+    python3 -m unittest discover -s tests -p 'test_*.py'
+
+The ruleset is loaded by the descriptor relay (pasta, which maps uid 0) or by
+the identity mapper (slirp4netns, which maps the real uid and so needs an
+ambient capability for its nft child).  These tests run both loaders for real
+in a new user and network namespace, with the library's own ruleset, and
+check what gets out.  They need nft and unprivileged user namespaces, and skip
+without them.
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(HERE, "..", "lib", "bwrap_sandbox_lib.sh")
+NFT = shutil.which("nft", path="/usr/sbin:/sbin:" + os.environ.get("PATH", ""))
+IP = shutil.which("ip", path="/usr/sbin:/sbin:" + os.environ.get("PATH", ""))
+DNS = "169.254.1.1"
+
+
+def shell(expr):
+    out = subprocess.run(
+        ["bash", "-c", 'source "$1" 2>/dev/null; ' + expr, "_", LIB],
+        stdout=subprocess.PIPE,
+        check=True,
+    )
+    return out.stdout.decode()
+
+
+RULES = shell('_net_filter_rules "%s"' % DNS)
+SHIM = shell('printf "%s" "${_BWRAP_FD_RELAY_SHIM}"')
+IDENTITY = shell('printf "%s" "${_NET_NS_IDENTITY}"')
+
+# Stands in for pasta: a user namespace that maps uid 0 and a network
+# namespace with an interface (d0) and a route to the backend's DNS address,
+# then execs its arguments, as pasta execs the relay.
+AS_PASTA = r"""
+import ctypes, os, subprocess, sys
+libc = ctypes.CDLL(None, use_errno=True)
+uid, gid = os.getuid(), os.getgid()
+if libc.unshare(0x10000000 | 0x40000000) != 0:
+    sys.exit(97)
+open("/proc/self/setgroups", "w").write("deny")
+open("/proc/self/uid_map", "w").write("0 %d 1" % uid)
+open("/proc/self/gid_map", "w").write("0 %d 1" % gid)
+ip = sys.argv[1]
+for c in ("link set lo up", "link add d0 type dummy", "link set d0 up",
+          "addr add 10.99.0.1/24 dev d0", "route add 169.254.1.1/32 dev d0"):
+    if subprocess.run([ip] + c.split()).returncode != 0:
+        sys.exit(98)
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
+
+# What the sandbox would see: one line per attempt, "NAME=result".
+PROBE = r"""
+import errno, os, socket
+def tcp(addr, port):
+    s = socket.socket()
+    s.settimeout(1)
+    try:
+        s.connect((addr, port))
+        return "open"
+    except socket.timeout:
+        return "timeout"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+def udp(addr, port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.sendto(b"x", (addr, port))
+        return "sent"
+    except OSError as e:
+        return errno.errorcode[e.errno]
+print("tcp22=" + tcp("10.99.0.2", 22))
+print("tcp443=" + tcp("10.99.0.2", 443))
+print("tcp636=" + tcp("10.99.0.2", 636))
+print("tcplo=" + tcp("127.0.0.1", 22))
+print("udp443=" + udp("10.99.0.2", 443))
+print("udp53=" + udp("10.99.0.2", 53))
+print("dns=" + udp("169.254.1.1", 53))
+print("env=" + str("_BWRAP_NET_FILTER" in os.environ))
+"""
+
+
+def run_pasta_path(nft):
+    env = dict(os.environ, _BWRAP_NET_FILTER=RULES)
+    return subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            AS_PASTA,
+            IP,
+            "bash",
+            "-c",
+            SHIM,
+            "bwrap-fd-relay",
+            "2",
+            "nft",
+            nft,
+            "--",
+            sys.executable,
+            "-I",
+            "-c",
+            PROBE,
+        ],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=60,
+    )
+
+
+def results(got):
+    return dict(ln.split("=", 1) for ln in got.stdout.decode().splitlines() if "=" in ln)
+
+
+def usable():
+    if not NFT or not IP:
+        return False
+    got = subprocess.run(
+        [sys.executable, "-I", "-c", AS_PASTA, IP, NFT, "list", "ruleset"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+    )
+    return got.returncode == 0
+
+
+class RulesTests(unittest.TestCase):
+    def test_dns_only_to_the_backend(self):
+        self.assertIn("ip daddr %s meta l4proto { tcp, udp } th dport 53 accept" % DNS, RULES)
+
+    def test_default_drop(self):
+        self.assertIn("policy drop;", RULES)
+
+    def test_shim_unsets_the_ruleset(self):
+        self.assertIn("unset _v SHLVL _BWRAP_NET_FILTER", SHIM)
+
+    def setup(self, backend, allow_all):
+        return shell(
+            "DRY_RUN=1; _NET_BACKEND=%s; _BWRAP_FD_RELAY=(10 data); %s"
+            '_net_filter_setup 1.2.3.4; echo "${_BWRAP_FD_RELAY[*]}"; echo "rules=${#_NET_FILTER_RULES}"'
+            % (backend, "net_set_allow_all; " if allow_all else "")
+        ).splitlines()
+
+    def test_pasta_relay_loads_first(self):
+        relay, rules = self.setup("pasta", False)
+        self.assertRegex(relay, r"^2 nft \S*nft 10 data$")
+        self.assertNotEqual(rules, "rules=0")
+
+    def test_slirp4netns_has_no_relay_entry(self):
+        relay, rules = self.setup("slirp4netns", False)
+        self.assertEqual(relay, "10 data")
+        self.assertNotEqual(rules, "rules=0")
+
+    def test_allow_all_turns_it_off(self):
+        relay, rules = self.setup("pasta", True)
+        self.assertEqual(relay, "10 data")
+        self.assertEqual(rules, "rules=0")
+
+
+@unittest.skipUnless(usable(), "needs nft, ip and unprivileged user namespaces")
+class PastaPathTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        got = run_pasta_path(NFT)
+        if got.returncode != 0:
+            raise AssertionError(got.stderr.decode())
+        cls.r = results(got)
+
+    def test_other_tcp_ports_fail_at_once(self):
+        self.assertEqual(self.r["tcp22"], "EHOSTUNREACH")
+
+    def test_allowed_tcp_ports_get_out(self):
+        # Nothing answers on d0, so an allowed connection times out.
+        self.assertEqual(self.r["tcp443"], "timeout")
+        self.assertEqual(self.r["tcp636"], "timeout")
+
+    def test_loopback_is_open(self):
+        self.assertEqual(self.r["tcplo"], "ECONNREFUSED")
+
+    def test_udp_443_gets_out(self):
+        self.assertEqual(self.r["udp443"], "sent")
+
+    def test_dns_elsewhere_is_dropped(self):
+        self.assertEqual(self.r["udp53"], "EPERM")
+
+    def test_dns_to_the_backend_gets_out(self):
+        self.assertEqual(self.r["dns"], "sent")
+
+    def test_ruleset_is_not_passed_on(self):
+        self.assertEqual(self.r["env"], "False")
+
+    def test_a_failed_load_stops_the_launch(self):
+        got = run_pasta_path("/bin/false")
+        self.assertEqual(got.returncode, 126)
+        self.assertNotIn("tcp22=", got.stdout.decode())
+
+
+@unittest.skipUnless(usable(), "needs nft, ip and unprivileged user namespaces")
+class IdentityPathTests(unittest.TestCase):
+    """slirp4netns: the identity mapper loads the rules through an nft child."""
+
+    def run_identity(self, nft, *cmd):
+        env = dict(os.environ, _BWRAP_NET_FILTER=RULES)
+        return subprocess.run(
+            [sys.executable, "-I", "-c", IDENTITY, "--nft", nft, "--", *cmd],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+        )
+
+    def test_rules_load_and_the_command_has_no_capabilities(self):
+        with tempfile.TemporaryDirectory() as d:
+            # A wrapper that records the capabilities nft runs with.
+            wrapper = os.path.join(d, "nft")
+            with open(wrapper, "w") as f:
+                f.write('#!/bin/sh\ngrep CapEff /proc/self/status > "%s/caps"\nexec %s "$@"\n' % (d, NFT))
+            os.chmod(wrapper, 0o755)
+            got = self.run_identity(
+                wrapper,
+                "/bin/sh",
+                "-c",
+                'grep CapEff /proc/self/status; echo "env=${_BWRAP_NET_FILTER+set}"; %s flush ruleset' % NFT,
+            )
+            with open(os.path.join(d, "caps")) as f:
+                nft_caps = int(f.read().split()[1], 16)
+        out = got.stdout.decode()
+        self.assertTrue(nft_caps & (1 << 12), "nft had no CAP_NET_ADMIN")
+        self.assertIn("CapEff:\t0000000000000000", out)
+        self.assertIn("env=\n", out)
+        # The flush fails: the command cannot change the rules.
+        self.assertNotEqual(got.returncode, 0)
+
+    def test_a_failed_load_stops_the_launch(self):
+        got = self.run_identity("/bin/false", "/bin/echo", "started")
+        self.assertNotEqual(got.returncode, 0)
+        self.assertNotIn(b"started", got.stdout)
+        self.assertIn(b"outbound filter", got.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
