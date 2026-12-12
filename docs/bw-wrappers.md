@@ -84,18 +84,30 @@ Each such symlink's resolved target is mounted read-only too, so the skill
 works in the sandbox; the rest of that repository is not exposed. To edit the
 skill from inside the sandbox, work in its repository (for example with
 `~/Projects` as the working directory). The sandbox can write these
-directories, so a link may have been made by the agent: a target is mounted
-only if it is under the home (not the home itself), has no component starting
-with a dot (`~/.bashrc`, `~/.local`, `~/.config`, `.git`), is not the top of a
-git repository and is not, or does not contain, a blocked location. Any other
-link is skipped with a warning, as is an authoring directory that resolves
-into or contains a blocked location.
+directories, so a link may have been made by the agent. A target is mounted
+only if:
+
+- it is what the directory holds: in a skills directory, a directory with a
+  `SKILL.md`, or a helper directory whose name starts with `_` (such as `_lib`)
+  next to one; in an agents, commands or prompts directory, a `.md` file (a
+  linked folder of commands is not mounted);
+- it is not, and does not contain, a blocked location;
+- it is inside another authoring directory, under `/etc/opencode`, or under the
+  home (not the home itself) with no component starting with a dot
+  (`~/.bashrc`, `~/.local`, `~/.config`, `.git`) and not at the top of a git
+  repository.
+
+Any other link is skipped with a warning, as is an authoring directory that
+resolves into or contains a blocked location.
 
 If the authoring directory itself is a symlink (for example
-`~/.config/opencode/skills -> ~/dotfiles/skills`), its resolved target is
-mounted at the usual path, but symlinks inside it are not followed this way;
-each entry is mounted individually instead. Existing entries work, but a new
-top-level entry created in the sandbox is discarded on exit.
+`~/.config/opencode/skills -> ~/dotfiles/skills`), its target must pass the
+same rule (so a target in a dot directory, such as `~/.dotfiles/skills`, is
+not mounted), and only the entries in it that pass the rule are mounted, each
+read-only. To author into such a directory, edit its target on the host or
+from a sandbox started there. A directory that is itself a link into another
+authoring directory (`~/.claude/skills -> ~/.agents/skills`) is mounted
+read-write as before.
 
 ## Common options
 
@@ -180,7 +192,9 @@ sandbox is reachable on the host, and the host's `127.0.0.1:5432` is
 `127.0.0.1:15432` in the sandbox (see [Opening ports](#opening-ports)). Every
 key is optional: without
 `dir` the sandbox starts where you are. `dir` must be absolute or start with
-`~`: a relative one would be looked up in `$CDPATH`. As with `--ro-path`, list only narrow
+`~`: a relative one would be looked up in `$CDPATH`. It must also be its own
+real path: a `dir` reached through a symlink is refused, because the agent
+could have made that link in a directory it can write. As with `--ro-path`, list only narrow
 paths that the agent needs, never a whole data area. `--ro-path` and `--rw-path` may be
 given as well, in any order, and nest with the profile's paths as described
 above. The start directory is then checked like any other (not `$HOME`,
@@ -1990,7 +2004,9 @@ library is a follow-up.
   with 2.7.0), so it must not reach the persistent directory.
 - **No sign-in key is kept.** `jwt-secret` is not written (see Sign-in key). A
   file left by an earlier run stays in the data directory but is not used.
-- **Projects.** Only the directory you start in (its git root) is mounted
+- **Projects.** Only the directory you start in (its git root: the nearest
+  directory above it holding a `.git` that is yours, is not a symlink, and is in
+  a directory you own) is mounted
   read-write, so a project that OpenChamber opens elsewhere needs `--rw-path`.
   Starting in a parent directory that is not itself a git repository, such as
   `~/Projects`, gives it all the repositories below.

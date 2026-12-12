@@ -1725,7 +1725,7 @@ build_managed_extras() {
 # data directory read-write): <data dir>.project-dotfiles/<hash>/.  Inside
 # the sandbox, it is bind-mounted on top of <repo>/.opencode/.
 build_persistent_dotdir() {
-    bind_persistent_dotdir "${OC2_DATA_SRC}.project-dotfiles"
+    bind_persistent_dotdir "${OC2_DATA_SRC}.project-dotfiles" "${OC2_DATA_SRC}/project-dotfiles"
 }
 
 # ── OpenCode 2 config (read-only, symlinks resolved) ─────────────

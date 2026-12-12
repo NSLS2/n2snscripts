@@ -1289,15 +1289,17 @@ _check_bind_safe() {
     fi
 }
 
-# bind_persistent_dotdir ROOT
+# bind_persistent_dotdir ROOT [OLD_ROOT]
 #   Bind ROOT/<hash of the git root> at <git root>/.opencode: the project's
 #   OpenCode config lives on the host, so repository content cannot inject
 #   config or plugins.  ROOT must be a directory the sandbox never mounts: the
 #   sandbox writes <repo>/.opencode, and a symlink planted in place of a
 #   directory under ROOT would be followed by bwrap at the next launch.  A
-#   directory that is a symlink or not the user's own is not mounted.
+#   directory that is a symlink or not the user's own is not mounted.  A copy
+#   under OLD_ROOT, an earlier location the sandbox could write, is not used
+#   or moved; a note says where it is.
 bind_persistent_dotdir() {
-    local _root="$1" _hash _dir
+    local _root="$1" _old_root="${2:-}" _hash _dir
     [[ -n "${_GIT_ROOT}" ]] || return 0
     _hash="$(printf '%s' "${_GIT_ROOT}" | sha256sum)"
     _hash="${_hash:0:16}"
@@ -1306,6 +1308,9 @@ bind_persistent_dotdir() {
         { [[ -e "${_dir}" ]] && [[ ! -d "${_dir}" || ! -O "${_dir}" ]]; }; then
         echo "Warning: '${_dir}' is not a plain directory of yours; <repo>/.opencode is not kept." >&2
         return 0
+    fi
+    if [[ -n "${_old_root}" && ! -e "${_dir}" && -e "${_old_root}/${_hash}" ]]; then
+        echo "Note: <repo>/.opencode starts empty; an older copy, not used, is in '${_old_root}/${_hash}' (see bw-wrappers.md)." >&2
     fi
     # The host mkdir is skipped on --dry-run (no host-state changes).
     [[ "${DRY_RUN}" -ne 0 ]] || mkdir -p -- "${_dir}"
@@ -1539,13 +1544,13 @@ load_profile() {
     _logical="$(realpath -s -m -- "${_dir}")"
     _home="$(readlink -f -- "${HOME}" 2> /dev/null || true)"
     [[ -z "${_home}" || "${_logical}" != "${HOME}/"* ]] || _logical="${_home}/${_logical#"${HOME}/"}"
-    _real="$(readlink -f -- "${_dir}" 2> /dev/null || true)"
-    if [[ -e "${_dir}" && "${_real}" != "${_logical}" ]]; then
-        echo "Error: profile '${_name}': '${_dir}' is reached through a symlink (it resolves to '${_real}'); give the real path." >&2
-        exit 1
-    fi
     if ! cd -- "${_dir}" 2> /dev/null; then
         echo "Error: profile '${_name}': cannot change to '${_dir}'." >&2
+        exit 1
+    fi
+    _real="$(pwd -P)"
+    if [[ "${_real}" != "${_logical}" ]]; then
+        echo "Error: profile '${_name}': '${_dir}' is reached through a symlink (it resolves to '${_real}'); give the real path." >&2
         exit 1
     fi
 }
@@ -4541,13 +4546,14 @@ build_workdir_mount() {
     # .git (directory or gitfile).  Not `git rev-parse --show-toplevel`: it
     # follows core.worktree in .git/config, which the sandbox can write, and
     # would let it choose the next launch's read-write mount.  The .git must
-    # be the user's own: in a shared directory anyone could create one (git
-    # itself refuses another user's repository); the walk stops there.
+    # be the user's own, not a symlink, in a directory the user owns: in a
+    # shared directory anyone could create one (git itself refuses another
+    # user's repository); the walk stops there.
     _GIT_ROOT=""
     local _up="${_PWD}"
     while :; do
         if [[ -e "${_up}/.git" || -L "${_up}/.git" ]]; then
-            [[ -O "${_up}/.git" ]] && _GIT_ROOT="${_up}"
+            [[ ! -L "${_up}/.git" && -O "${_up}/.git" && -O "${_up}" ]] && _GIT_ROOT="${_up}"
             break
         fi
         [[ "${_up}" == "/" ]] && break
@@ -5094,7 +5100,7 @@ build_npm_mounts() {
     if [[ -f "${_HOME}/.npmrc" ]]; then
         bwrap_fd_from_data ".npmrc without credentials" \
             "$(grep -v -i -E -e '^[[:space:]]*[#;]' -e '^[^=]*(auth|token|passw|otp|user|key|cert)[^=]*=' \
-                -e '://[^/[:space:]]*:[^/[:space:]]*@' -- "${_HOME}/.npmrc" 2> /dev/null)"
+                -e '://[^/[:space:]]*@' -- "${_HOME}/.npmrc" 2> /dev/null)"
         BWRAP_ARGS+=(--ro-bind-data "${_BWRAP_FD}" "${_HOME}/.npmrc")
     fi
 
@@ -5181,15 +5187,23 @@ _in_authoring_root() {
 #   but not $HOME, with no component below $HOME that starts with a dot
 #   (~/.bashrc, ~/.local, ~/.config, .git) and no .git directly inside it.
 #   With KIND it must also be what that kind is: a skill a directory holding
-#   SKILL.md, anything else a .md file.
+#   SKILL.md (or a helper directory whose name starts with "_", such as _lib,
+#   next to such a directory), anything else a .md file.  The site-managed
+#   /etc/opencode is accepted too.
 _authoring_link_ok() {
     local _real="$1" _kind="${2:-}"
     ! _bwrap_bind_blocked "${_real}" || return 1
     case "${_kind}" in
         "") ;;
-        skill) [[ -d "${_real}" && -f "${_real}/SKILL.md" ]] || return 1 ;;
+        skill)
+            [[ -d "${_real}" ]] || return 1
+            [[ -f "${_real}/SKILL.md" ]] ||
+                { [[ "${_real##*/}" == _* ]] && compgen -G "${_real%/*}/*/SKILL.md" > /dev/null; } ||
+                return 1
+            ;;
         *) [[ -f "${_real}" && "${_real}" == *.md ]] || return 1 ;;
     esac
+    [[ "${_real}" != /etc/opencode/* ]] || return 0
     _in_authoring_root "${_real}" && return 0
     [[ "${_real}" == "${_HOME_CANON}/"?* ]] || return 1
     [[ "/${_real#"${_HOME_CANON}/"}" != */.* ]] || return 1
@@ -5253,9 +5267,10 @@ _mount_authoring_dir() {
     # A directory reached through a symlink: the link may run through a tree
     # a sandbox writes, so its target gets the same rule as a link inside it
     # and is mounted read-only.
-    local _expect="${_src}" _bind=--bind
-    [[ "${_src}" != "${_HOME}/"* ]] || _expect="${_HOME_CANON}/${_src#"${_HOME}/"}"
-    if [[ -e "${_src}" && "${_canon}" != "${_expect}" ]] && ! _in_authoring_root "${_canon}"; then
+    local _expect _bind=--bind
+    _expect="$(realpath -s -m -- "${_src}")"
+    [[ "${_expect}" != "${_HOME}/"* ]] || _expect="${_HOME_CANON}/${_expect#"${_HOME}/"}"
+    if [[ "${_canon}" != "${_expect}" ]] && ! _in_authoring_root "${_canon}"; then
         if ! _authoring_link_ok "${_canon}"; then
             echo "Warning: ${_kind} directory '${_src}' resolves to '${_canon}', outside the home, into a dot directory or a git repository root, or into a blocked location; not mounted." >&2
             return 0
@@ -5263,11 +5278,28 @@ _mount_authoring_dir() {
         _bind=--ro-bind
     fi
 
-    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 && "${_bind}" == --bind ]]; then
         mkdir -p -- "${_canon}"
     fi
 
     _emit_home_intermediate_dirs "${_dir}" inclusive
+
+    # Reached through a symlink: only the entries that pass the link rule,
+    # each read-only, never the whole directory.
+    if [[ "${_bind}" == --ro-bind ]]; then
+        [[ -d "${_canon}" ]] || return 0
+        for _entry in "${_canon}"/* "${_canon}"/.[!.]* "${_canon}"/..?*; do
+            [[ -e "${_entry}" ]] || continue
+            _real="$(readlink -f -- "${_entry}" 2> /dev/null || true)"
+            if [[ -z "${_real}" ]] || ! _authoring_link_ok "${_real}" "${_kind}"; then
+                echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
+                continue
+            fi
+            BWRAP_ARGS+=(--ro-bind "${_real}" "${_dir}/${_entry##*/}")
+        done
+        _MOUNTED_PREFIXES["${_dir}"]=1
+        return 0
+    fi
 
     if [[ "${_src}" == "${_dir}" && "${_canon}" != "${_dir}" ]]; then
         [[ -d "${_canon}" ]] || return 0
@@ -5287,13 +5319,13 @@ _mount_authoring_dir() {
                 echo "Warning: ${_kind} '${_entry}' resolves into or contains a blocked location (${_real}); not mounted." >&2
                 continue
             fi
-            BWRAP_ARGS+=("${_bind}" "${_real}" "${_entry}")
+            BWRAP_ARGS+=(--bind "${_real}" "${_entry}")
         done
         _MOUNTED_PREFIXES["${_dir}"]=1
         return 0
     fi
 
-    BWRAP_ARGS+=("${_bind}" "${_canon}" "${_dir}")
+    BWRAP_ARGS+=(--bind "${_canon}" "${_dir}")
     _MOUNTED_PREFIXES["${_dir}"]=1
 
     [[ -d "${_canon}" ]] || return 0
