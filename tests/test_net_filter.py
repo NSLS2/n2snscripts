@@ -160,6 +160,54 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(relay, "10 data")
         self.assertNotEqual(rules, "rules=0")
 
+    def resolve(self, candidates, path):
+        """Run _net_filter_setup outside --dry-run; return (exit code, output)."""
+        got = subprocess.run(
+            [
+                "bash",
+                "-c",
+                'source "$1" 2>/dev/null; DRY_RUN=0; _NET_BACKEND=slirp4netns; '
+                '_NFT_CANDIDATES=(%s); PATH="$2:$PATH"; _net_filter_setup 1.2.3.4; echo "nft=${_NFT_BIN}"' % candidates,
+                "_",
+                LIB,
+                path,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+        )
+        return got.returncode, got.stdout.decode()
+
+    def test_nft_on_path_is_never_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "nft")
+            with open(fake, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(fake, 0o755)
+            rc, out = self.resolve(os.path.join(d, "missing"), d)
+        self.assertEqual(rc, 3, out)
+        self.assertNotIn("nft=" + fake, out)
+        self.assertIn("--net-allow-all", out)
+
+    @unittest.skipIf(os.getuid() == 0, "root owns every file it makes")
+    def test_nft_not_owned_by_root_is_refused(self):
+        with tempfile.TemporaryDirectory() as d:
+            own = os.path.join(d, "nft")
+            with open(own, "w") as f:
+                f.write("#!/bin/sh\nexit 0\n")
+            os.chmod(own, 0o755)
+            rc, out = self.resolve(own, d)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("owned by root", out)
+
+    def test_root_owned_nft_is_used(self):
+        # /bin/true stands in: owned by root, not writable by others.
+        st = os.stat(os.path.realpath("/bin/true"))
+        if st.st_uid != 0 or st.st_mode & 0o022:
+            self.skipTest("/bin/true is not owned by root here")
+        rc, out = self.resolve("/bin/true", "")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("nft=" + os.path.realpath("/bin/true"), out)
+
     def test_allow_all_turns_it_off(self):
         relay, rules = self.setup("pasta", True)
         self.assertEqual(relay, "10 data")

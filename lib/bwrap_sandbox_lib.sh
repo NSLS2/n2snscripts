@@ -2594,6 +2594,9 @@ net_set_allow_all() {
 _NET_FILTER_TCP="80, 443, 636"
 _NET_FILTER_UDP="443"
 _NFT_BIN=""
+# Where nft may come from; never PATH, where a user (or an earlier sandbox)
+# could put an nft that loads nothing.  The tests point it elsewhere.
+_NFT_CANDIDATES=(/usr/sbin/nft /sbin/nft)
 
 # _net_filter_rules DNS
 #   Print the nftables ruleset for a sandbox whose DNS server is DNS.
@@ -2615,16 +2618,29 @@ EOF
 }
 
 # _net_filter_setup DNS
-#   With the filter on, find nft (exit 3 without it, outside --dry-run), set
-#   _NET_FILTER_RULES and, with pasta, add the relay's nft entry first.
+#   With the filter on, find nft (exit 3 without a trusted one, outside
+#   --dry-run), set _NET_FILTER_RULES and, with pasta, add the relay's nft
+#   entry first.  Like resolve_bwrap_bin, nft must resolve to a file owned by
+#   root and not writable by group or others.
 _NET_FILTER_RULES=""
 _net_filter_setup() {
+    local _cand _real _st _why="not found (${_NFT_CANDIDATES[*]}; package nftables)"
     _NET_FILTER_RULES=""
+    _NFT_BIN=""
     [[ "${NET_FILTER}" -eq 1 ]] || return 0
-    _NFT_BIN="$(PATH="/usr/sbin:/sbin:${PATH}" command -v nft 2> /dev/null || true)"
+    for _cand in "${_NFT_CANDIDATES[@]}"; do
+        [[ -e "${_cand}" ]] || continue
+        _real="$(/usr/bin/readlink -f -- "${_cand}")"
+        _st="$(/usr/bin/stat -c '%u %a' -- "${_real}" 2> /dev/null || true)"
+        if [[ -f "${_real}" && -x "${_real}" && "${_st% *}" == 0 ]] && (((8#${_st#* } & 8#022) == 0)); then
+            _NFT_BIN="${_real}"
+            break
+        fi
+        _why="${_real} must be an executable owned by root and not writable by group or others"
+    done
     if [[ -z "${_NFT_BIN}" ]]; then
         if [[ "${DRY_RUN}" -eq 0 ]]; then
-            echo "Error: ${0##*/}: nft (package nftables) is needed for the outbound port filter; --net-allow-all starts without it." >&2
+            echo "Error: ${0##*/}: the outbound port filter needs nft: ${_why}; --net-allow-all starts without it." >&2
             exit 3
         fi
         _NFT_BIN=nft

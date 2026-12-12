@@ -454,7 +454,9 @@ which hands the capability to its `nft` child as an ambient capability because
 its own do not survive an exec under its map. The sandbox runs in a user
 namespace nested below that one and has no capability over the network
 namespace, so the agent cannot list, change or remove the rules. The launch
-needs `nft` (package `nftables`, in `/usr/sbin`); without it, or if the rules
+needs `nft` (package `nftables`), taken only from `/usr/sbin` or `/sbin`, never
+from `PATH`, and only if it is owned by root and not writable by group or
+others (as for `bwrap`); without it, or if the rules
 cannot be loaded, it stops (exit 3, or 126 from the relay) and names
 `--net-allow-all`. `--dry-run` prints the ruleset. With `--share-net` there is
 no namespace and no filter.
