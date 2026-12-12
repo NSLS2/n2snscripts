@@ -140,6 +140,19 @@ check 'a helper directory next to a skill is mounted' contains "${OUT}" "--ro-bi
 check '... with warnings' contains "${ERR}" "resolves to '${H}/.bashrc'"
 rm -f "${S}"/*
 
+# A skill that contains the working directory is not bound over it.
+mkdir -p "${H}/src/wd-skill/scripts"
+touch "${H}/src/wd-skill/SKILL.md"
+ln -s "${H}/src/wd-skill" "${S}/wd-skill"
+W0="${W}"
+W="${H}/src/wd-skill/scripts"
+run
+check 'a skill link to a parent of the working directory is not mounted' \
+    lacks "${OUT}" "--ro-bind ${H}/src/wd-skill ${H}/src/wd-skill"
+check '... the working directory stays read-write' contains "${OUT}" "--bind ${W} ${W}"
+W="${W0}"
+rm -f "${S}"/*
+
 # An authoring directory that is itself a symlink: its target gets the same
 # rule, read-only.
 A="${H}/.config/opencode2/opencode/agents"
@@ -189,13 +202,14 @@ check '... a real one is used' contains "$(profile ok 2>&1)" "${H}/proj/real"
 
 # ── ~/.npmrc without credentials, git includes as files only ────────────
 
-printf 'registry=https://registry.example/\n//registry.example/:_authToken=NPM-SECRET\nproxy=https://NPM-URLTOKEN@proxy.example/\n' > "${H}/.npmrc"
+printf 'registry=https://registry.example/\n//registry.example/:_authToken=NPM-SECRET\nproxy=https://NPM-URLTOKEN@proxy.example/\nhttps-proxy=https://alice:NPM-SPACED word@proxy.example/\n' > "${H}/.npmrc"
 mkdir -p "${H}/incdir"
 printf '[include]\n\tpath = %s/incdir\n' "${H}" > "${H}/.gitconfig"
 run
 check 'the .npmrc keeps its settings' contains "${OUT}" "registry=https://registry.example/"
 check '... but not its token' lacks "${OUT}" "NPM-SECRET"
 check '... nor a token in a URL' lacks "${OUT}" "NPM-URLTOKEN"
+check '... nor a password with a space in a URL' lacks "${OUT}" "NPM-SPACED"
 check '... and is not mounted from the host' lacks "${OUT}" "--ro-bind ${H}/.npmrc"
 check 'a git include that is a directory is not mounted' lacks "${OUT}" "${H}/incdir"
 

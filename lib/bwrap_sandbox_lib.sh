@@ -5110,7 +5110,7 @@ build_npm_mounts() {
     if [[ -f "${_HOME}/.npmrc" ]]; then
         bwrap_fd_from_data ".npmrc without credentials" \
             "$(grep -v -i -E -e '^[[:space:]]*[#;]' -e '^[^=]*(auth|token|passw|otp|user|key|cert)[^=]*=' \
-                -e '://[^/[:space:]]*@' -- "${_HOME}/.npmrc" 2> /dev/null)"
+                -e '://[^/]*@' -- "${_HOME}/.npmrc" 2> /dev/null)"
         BWRAP_ARGS+=(--ro-bind-data "${_BWRAP_FD}" "${_HOME}/.npmrc")
     fi
 
@@ -5199,10 +5199,13 @@ _in_authoring_root() {
 #   With KIND it must also be what that kind is: a skill a directory holding
 #   SKILL.md (or a helper directory whose name starts with "_", such as _lib,
 #   next to such a directory), anything else a .md file.  The site-managed
-#   /etc/opencode is accepted too.
+#   /etc/opencode is accepted too.  Never a directory that contains the
+#   working-directory mount: bound later, it would cover that mount and its
+#   .opencode.
 _authoring_link_ok() {
     local _real="$1" _kind="${2:-}"
     ! _bwrap_bind_blocked "${_real}" || return 1
+    [[ -z "${_BIND_DIR}" || "${_BIND_DIR}" != "${_real}/"* ]] || return 1
     case "${_kind}" in
         "") ;;
         skill)
