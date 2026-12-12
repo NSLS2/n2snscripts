@@ -80,11 +80,16 @@ exist.
 
 A common setup keeps skills in a separate repository and symlinks each one in
 (for example `~/.agents/skills/some-skill -> ~/src/.../skills/some-skill`).
-Each such symlink's resolved target is mounted read-write too, so the skill
-works in the sandbox and editing it edits its source repository; the rest of
-that repository is not exposed. A symlink that resolves into a blocked
-location (such as `~/.ssh`), or to a directory that contains one, is skipped
-with a warning, as is an authoring directory that does.
+Each such symlink's resolved target is mounted read-only too, so the skill
+works in the sandbox; the rest of that repository is not exposed. To edit the
+skill from inside the sandbox, work in its repository (for example with
+`~/Projects` as the working directory). The sandbox can write these
+directories, so a link may have been made by the agent: a target is mounted
+only if it is under the home (not the home itself), has no component starting
+with a dot (`~/.bashrc`, `~/.local`, `~/.config`, `.git`), is not the top of a
+git repository and is not, or does not contain, a blocked location. Any other
+link is skipped with a warning, as is an authoring directory that resolves
+into or contains a blocked location.
 
 If the authoring directory itself is a symlink (for example
 `~/.config/opencode/skills -> ~/dotfiles/skills`), its resolved target is
@@ -1172,13 +1177,14 @@ and ccache), which stay shared with the host.
   treated as a limitation of the sandbox, not a bug, and the include handling is
   not being extended further.
 - **Forwarded variables stay off the command line.** Values passed through
-  from the host (API keys, `GH_TOKEN_*`, ...) are given to `bwrap` in its
-  environment via `env -i`, not as `--setenv` arguments, so they do not
-  appear in `ps` output for the running sandbox (`/proc/<pid>/environ` is
-  readable only by you). They are visible on `env`'s own command line only
-  for the instant before it starts `bwrap`.
-- **`--dry-run` redacts secrets.** Every printed variable (on the `env -i`
-  line or as `--setenv NAME VALUE`) whose `NAME` contains (case-insensitive)
+  from the host (API keys, `GH_TOKEN_*`, the server password, ...) never
+  appear on any command line, so not in `ps` output: the launcher starts a
+  small loader with an empty environment (`exec -c`), which reads them from a
+  pipe and exports them, and they reach `bwrap` in its environment
+  (`/proc/<pid>/environ` is readable only by you), not as `--setenv`
+  arguments.
+- **`--dry-run` redacts secrets.** Every printed variable (in the list the
+  loader exports or as `--setenv NAME VALUE`) whose `NAME` contains (case-insensitive)
   `KEY`, `TOKEN`, `PASSWORD`, `SECRET`, or `CREDENTIAL` is printed with the
   value `REDACTED`. Only the printed text is redacted; the real launch passes
   the real values.
@@ -1330,7 +1336,7 @@ binary path there too, not `opencode2`.
 | `~/.cache/opencode2/opencode` | `~/.cache/opencode` | read-write (provider npm packages install here) |
 | (none) | `~/.local/state/opencode` | not persisted (ephemeral), except the next row |
 | `~/.local/state/opencode2/opencode/latest/tui` | `~/.local/state/opencode/latest/tui` | read-write (TUI plugin storage: dismissed onboarding boxes, tab layout) |
-| `<repo>/.opencode` | `<repo>/.opencode` | persistent copy under the host data dir `project-dotfiles/<hash>`, so repository content cannot inject config or plugins |
+| `<data dir>.project-dotfiles/<hash>` | `<repo>/.opencode` | persistent copy next to the host data dir (never inside it, which the sandbox writes), so repository content cannot inject config or plugins; a symlink there is refused |
 | `/etc/opencode/opencode.json{,c}`, `skills`, `agents`, `commands`, `plugins` | same | read-only, when present |
 
 The whole data directory is bound because the OpenCode 2 layout (database with
@@ -1812,9 +1818,8 @@ calling program, never on a command line).
   the password is the only barrier: use a fresh, long random password for
   each launch (the minimum is 12 characters; 32 hex digits is a sensible
   size). A caller must stop sending the password once its server has gone,
-  since another process may bind the port next. The password is in the
-  environment of the launcher and of `env` for a moment, so "never in a
-  command line" holds for the launcher's own commands only.
+  since another process may bind the port next. The password is never on a
+  command line: it travels only in environments, which only you can read.
 - **Limits.** Not with `--serve-open` (nothing is opened for another program);
   otherwise as `--serve`.
 

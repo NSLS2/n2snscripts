@@ -467,24 +467,11 @@ build_managed_skills() {
 # outside the repo so it survives `git clean -xfd` on the host.
 #
 # The persistent directory is keyed by a hash of the bind dir path,
-# stored under $XDG_DATA_HOME/opencode/project-dotfiles/<hash>/.
+# stored under $XDG_DATA_HOME/opencode/project-dotfiles/<hash>/, which the
+# sandbox does not mount as a whole (see build_opencode_data_mounts).
 # Inside the sandbox, this is bind-mounted on top of <repo>/.opencode/.
 build_persistent_dotdir() {
-    [[ -n "${_GIT_ROOT}" ]] || return 0
-
-    local _repo_hash
-    _repo_hash="$(printf '%s' "${_GIT_ROOT}" | sha256sum)"
-    _repo_hash="${_repo_hash:0:16}"
-    local _persist_dir="${OC_DATA_DIR}/project-dotfiles/${_repo_hash}"
-    # The host mkdir is skipped on --dry-run (no host-state changes); the
-    # bind is still emitted so the printed command matches a real run.
-    if [[ "${DRY_RUN}" -eq 0 ]]; then
-        mkdir -p "${_persist_dir}"
-    fi
-
-    BWRAP_ARGS+=(
-        --bind "${_persist_dir}" "${_GIT_ROOT}/.opencode"
-    )
+    bind_persistent_dotdir "${OC_DATA_DIR}/project-dotfiles"
 }
 
 # ── OpenCode config (read-only, symlinks resolved) ───────────────
@@ -516,7 +503,9 @@ build_opencode_data_mounts() {
 
     # Persistent directories
     local _subdir
-    for _subdir in log plans project-dotfiles snapshot storage tool-output; do
+    # project-dotfiles is not among them: each repository's directory is bound
+    # on its own at <repo>/.opencode (build_persistent_dotdir).
+    for _subdir in log plans snapshot storage tool-output; do
         BWRAP_ARGS+=(--bind "${OC_DATA_DIR}/${_subdir}" "${OC_DATA_DIR}/${_subdir}")
     done
 
