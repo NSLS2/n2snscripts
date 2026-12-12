@@ -440,8 +440,8 @@ nftables output chain that lets out only:
 - TCP 80, 443 and 636 (LDAPS) and UDP 443 (HTTP/3), to any address.
 
 Everything else is dropped. A TCP connection to another port fails at once
-with "No route to host" (the chain rejects it rather than letting it time
-out), a UDP datagram with "Operation not permitted". ICMP (`ping`) is
+with "No route to host" over IPv4 and "Permission denied" over IPv6 (the
+chain rejects it rather than letting it time out), a UDP datagram with "Operation not permitted". ICMP (`ping`) is
 dropped. The [sandbox context file](#sandbox-context) tells the agent that
 such an error is the filter, the launch line says `outbound: ...`, and the
 start record of the [network log](#network-log) has `filter=`. A blocked

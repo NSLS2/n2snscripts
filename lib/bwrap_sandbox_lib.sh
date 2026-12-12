@@ -2516,8 +2516,8 @@ in 1024-65535; N or LOW-HIGH ranges are accepted.
   --net-allow-all Lift the outbound port filter.  Without this option the
                   sandbox reaches only DNS (through the backend), TCP ports
                   80, 443 and 636 and UDP port 443; other connections fail at
-                  once (TCP: "No route to host", UDP: "Operation not
-                  permitted").  The filter is an nftables ruleset in the
+                  once (TCP: "No route to host" over IPv4, "Permission
+                  denied" over IPv6; UDP: "Operation not permitted").  The filter is an nftables ruleset in the
                   sandbox's network namespace, which the agent cannot change.
 
 NET_HELP_EOF
@@ -5764,7 +5764,7 @@ _bwrap_context_network() {
     _t+="This sandbox has its own network namespace (${_NET_BACKEND})."
     if [[ "${NET_FILTER}" -eq 1 ]]; then
         _t+=" Outbound connections leave from the host's address, but only to TCP ports ${_NET_FILTER_TCP} and UDP port ${_NET_FILTER_UDP}"
-        _t+=" (a firewall in the namespace that you cannot change; every other port fails at once, TCP with \"No route to host\","
+        _t+=" (a firewall in the namespace that you cannot change; every other port fails at once, TCP with \"No route to host\" (IPv4) or \"Permission denied\" (IPv6),"
         _t+=" UDP with \"Operation not permitted\": that is the filter, not the remote service, and only the user can lift it, with \`--net-allow-all\`);"
     else
         _t+=" Outbound connections work and leave from the host's address;"
