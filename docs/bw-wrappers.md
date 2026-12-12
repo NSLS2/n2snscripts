@@ -793,7 +793,7 @@ foreground, so the terminal, job control, the exit status and
 ```text
 launcher ─┬─ helper (background): waits for the namespace, starts slirp4netns,
           │    adds the --publish forwards, then releases the sandbox
-          └─ exec env -i ... python -I -c <_NET_NS_IDENTITY> [--dns ...] --
+          └─ exec -c bash <env loader> python -I -c <_NET_NS_IDENTITY> [--dns ...] --
                bash <descriptor relay> -- bwrap --unshare-user --uid --gid
                --info-fd --block-fd --sync-fd ... -- <tool>
 ```
@@ -942,7 +942,7 @@ it does for your shell and every command you type. So do not point any of them
 into a directory the sandbox can write to (`~/Projects`, `~/.npm`, a
 project environment): a file placed there would run on the host. What the
 launchers start themselves is kept apart: the sandbox and its network helper
-start under `env -i`, the `--serve-open` helper and browser with a minimal
+start with an empty environment (`exec -c`), the `--serve-open` helper and browser with a minimal
 environment, and `bwopenchamber`'s Node version probe in a sandbox of its own
 with an empty environment and only the system and Node directories. Re-running the launcher under `env -i` would
 not help, as it needs variables from your shell (`DISPLAY`, the `BWOPENCODE2_*`
@@ -1183,6 +1183,10 @@ and ccache), which stay shared with the host.
   pipe and exports them, and they reach `bwrap` in its environment
   (`/proc/<pid>/environ` is readable only by you), not as `--setenv`
   arguments.
+- **`~/.npmrc` without credentials.** The sandbox sees a copy of `~/.npmrc`
+  without comment lines, lines whose key holds `auth`, `token`, `passw`, `otp`,
+  `user`, `key` or `cert`, and lines with credentials in a URL. A private
+  registry that needs a token therefore does not work inside the sandbox.
 - **`--dry-run` redacts secrets.** Every printed variable (in the list the
   loader exports or as `--setenv NAME VALUE`) whose `NAME` contains (case-insensitive)
   `KEY`, `TOKEN`, `PASSWORD`, `SECRET`, or `CREDENTIAL` is printed with the
@@ -1336,7 +1340,7 @@ binary path there too, not `opencode2`.
 | `~/.cache/opencode2/opencode` | `~/.cache/opencode` | read-write (provider npm packages install here) |
 | (none) | `~/.local/state/opencode` | not persisted (ephemeral), except the next row |
 | `~/.local/state/opencode2/opencode/latest/tui` | `~/.local/state/opencode/latest/tui` | read-write (TUI plugin storage: dismissed onboarding boxes, tab layout) |
-| `<data dir>.project-dotfiles/<hash>` | `<repo>/.opencode` | persistent copy next to the host data dir (never inside it, which the sandbox writes), so repository content cannot inject config or plugins; a symlink there is refused |
+| `<data dir>.project-dotfiles/<hash>` | `<repo>/.opencode` | persistent copy next to the host data dir (never inside it, which the sandbox writes), so repository content cannot inject config or plugins; a symlink there is refused. Copies from before this location (`<data dir>/project-dotfiles/<hash>`) are not moved over, because the sandbox could write them: check one and move it yourself if you need it |
 | `/etc/opencode/opencode.json{,c}`, `skills`, `agents`, `commands`, `plugins` | same | read-only, when present |
 
 The whole data directory is bound because the OpenCode 2 layout (database with

@@ -90,13 +90,18 @@ rm "${DOT}"
 # ── symlinks in the authoring directories ───────────────────────────────
 
 S="${H}/.config/opencode2/opencode/skills"
-mkdir -p "${H}/src/good-skill" "${H}/.local/lib" "${H}/repo/.git" "${T}/outside"
+mkdir -p "${H}/src/good-skill" "${H}/src/not-a-skill" "${H}/.local/lib" "${H}/repo/.git" \
+    "${T}/outside" "${H}/.agents/skills/shared"
+for _d in src/good-skill .local repo .agents/skills/shared; do touch "${H}/${_d}/SKILL.md"; done
+touch "${T}/outside/SKILL.md"
 echo 'x' > "${H}/.bashrc"
 ln -s "${H}/src/good-skill" "${S}/good"
 ln -s "${H}/.bashrc" "${S}/rc"
 ln -s "${H}/.local" "${S}/local"
 ln -s "${H}/repo" "${S}/repo"
 ln -s "${T}/outside" "${S}/outside"
+ln -s "${H}/src/not-a-skill" "${S}/not-a-skill"
+ln -s "${H}/.agents/skills/shared" "${S}/shared"
 run
 check 'a link to a skill in the home is mounted read-only' \
     contains "${OUT}" "--ro-bind ${H}/src/good-skill ${H}/src/good-skill"
@@ -104,8 +109,41 @@ check '... not read-write' lacks "${OUT}" "--bind ${H}/src/good-skill"
 for _t in "${H}/.bashrc" "${H}/.local" "${H}/repo" "${T}/outside"; do
     check "a link to ${_t#"${T}"/} is not mounted" lacks "${OUT}" "bind ${_t} "
 done
+check 'a link to a directory without SKILL.md is not mounted' lacks "${OUT}" "${H}/src/not-a-skill"
+check 'a link into another authoring directory is mounted' \
+    contains "${OUT}" "--ro-bind ${H}/.agents/skills/shared ${H}/.agents/skills/shared"
 check '... with warnings' contains "${ERR}" "resolves to '${H}/.bashrc'"
 rm -f "${S}"/*
+
+# An authoring directory that is itself a symlink: its target gets the same
+# rule, read-only.
+A="${H}/.config/opencode2/opencode/agents"
+mkdir -p "${H}/dotfiles/agents"
+ln -s "${H}/dotfiles/agents" "${A}"
+run
+check 'a symlinked authoring directory is mounted read-only' \
+    contains "${OUT}" "--ro-bind ${H}/dotfiles/agents "
+rm "${A}"
+ln -s "${H}/.local" "${A}"
+run
+check 'one that resolves into a dot directory is not mounted' lacks "${OUT}" "bind ${H}/.local "
+rm "${A}"
+
+# ── a profile directory reached through a symlink ───────────────────────
+
+mkdir -p "${H}/proj/real"
+ln -s "${H}/.local" "${H}/proj/sub"
+printf '{"profiles": {"p": {"dir": "~/proj/sub"}, "ok": {"dir": "~/proj/real"}}}\n' \
+    > "${H}/.config/n2snassistant.json"
+profile() (
+    export HOME="${H}"
+    # shellcheck source=../lib/bwrap_sandbox_lib.sh
+    source "${ROOT}/lib/bwrap_sandbox_lib.sh"
+    load_profile "$1" && pwd -P
+)
+check 'a profile dir reached through a symlink is refused' \
+    contains "$(profile p 2>&1)" "is reached through a symlink"
+check '... a real one is used' contains "$(profile ok 2>&1)" "${H}/proj/real"
 
 # ── ~/.npmrc without credentials, git includes as files only ────────────
 
