@@ -205,6 +205,58 @@ class PastaPathTests(unittest.TestCase):
 
 
 @unittest.skipUnless(usable(), "needs nft, ip and unprivileged user namespaces")
+class Ipv6NextHopTests(unittest.TestCase):
+    """Neighbour discovery must get out, or an IPv6 next hop is never resolved."""
+
+    # A veth (a dummy has NOARP and sends no neighbour discovery); its packet
+    # counter shows whether the solicitations for fd99::2 left.
+    SCRIPT = r"""
+set -e
+ip link add v0 type veth peer name v1
+ip link set v0 up
+ip link set v1 up
+ip -6 addr add fd99::1/64 dev v0 nodad
+nft -f - <<< "$R"
+tx() { ip -s -j link show v0 | "$PY" -c 'import json, sys; print(json.load(sys.stdin)[0]["stats64"]["tx"]["packets"])'; }
+before=$(tx)
+"$PY" -c '
+import socket
+s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM)
+s.sendto(b"x", ("fd99::2", 443))
+p = socket.socket(socket.AF_INET6, socket.SOCK_RAW, socket.IPPROTO_ICMPV6)
+try:
+    p.sendto(b"\x80\x00\x00\x00\x00\x01\x00\x01", ("fd99::2", 0))
+    print("ping=sent")
+except PermissionError:
+    print("ping=EPERM")
+'
+sleep 1.5
+echo "solicited=$(( $(tx) > before ))"
+"""
+
+    @classmethod
+    def setUpClass(cls):
+        env = dict(os.environ, R=RULES, PY=sys.executable)
+        env["PATH"] = os.path.dirname(IP) + ":" + env.get("PATH", "")
+        got = subprocess.run(
+            [sys.executable, "-I", "-c", AS_PASTA, IP, "bash", "-c", cls.SCRIPT],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+        if got.returncode != 0:
+            raise unittest.SkipTest("no veth here: " + got.stderr.decode().strip())
+        cls.r = results(got)
+
+    def test_neighbour_solicitations_get_out(self):
+        self.assertEqual(self.r["solicited"], "1")
+
+    def test_ping_is_dropped(self):
+        self.assertEqual(self.r["ping"], "EPERM")
+
+
+@unittest.skipUnless(usable(), "needs nft, ip and unprivileged user namespaces")
 class IdentityPathTests(unittest.TestCase):
     """slirp4netns: the identity mapper loads the rules through an nft child."""
 

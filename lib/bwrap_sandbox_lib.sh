@@ -2604,6 +2604,7 @@ table inet bwrap_filter {
         type filter hook output priority filter; policy drop;
         oif "lo" accept
         ct state established,related accept
+        icmpv6 type { nd-neighbor-solicit, nd-neighbor-advert } accept
         ip daddr $1 meta l4proto { tcp, udp } th dport 53 accept
         tcp dport { ${_NET_FILTER_TCP} } accept
         udp dport { ${_NET_FILTER_UDP} } accept

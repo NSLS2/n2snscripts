@@ -433,6 +433,8 @@ Unless `--net-allow-all` is given, the sandbox's network namespace has an
 nftables output chain that lets out only:
 
 - loopback, and replies to connections made to the sandbox (`--publish`);
+- IPv6 neighbour solicitations and advertisements, without which an IPv6 next
+  hop is never resolved (IPv4's ARP is not IP and is not filtered);
 - DNS (TCP and UDP 53) to the backend's DNS address (`169.254.1.1` with pasta,
   `192.168.254.3` with slirp4netns), and so through the DNS relay;
 - TCP 80, 443 and 636 (LDAPS) and UDP 443 (HTTP/3), to any address.
