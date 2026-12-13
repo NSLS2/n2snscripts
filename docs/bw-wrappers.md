@@ -2389,7 +2389,7 @@ of reach, and it starts from the launchers' short list of environment variables.
 - `~/.codex` (or `$CODEX_HOME`) as a tmpfs, with only
   `state/plugins/codex-security/` bound read-write: scan results, the
   workbench database (`workbench.sqlite3`) and the scanner's own Codex home. The
-  directory is created private (mode 0700) on the first run, because results
+  directory is set to mode 0700 at every launch (created so if missing), because results
   hold source excerpts and vulnerability details. It is not moved:
   `/etc/codex/requirements.toml` allows the plugin's local marketplace at
   `~/.codex/state/plugins/codex-security/codex-home/sdk-marketplace` (Ansible,

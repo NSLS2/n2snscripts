@@ -14,7 +14,7 @@
 #   - Codex home (~/.codex or $CODEX_HOME): tmpfs, except
 #     state/plugins/codex-security (read-write): scan results, the workbench
 #     database and the scanner's own Codex home.  The results hold source
-#     excerpts: the directory is created private (0700).  /etc/codex/
+#     excerpts: every launch sets the directory to 0700.  /etc/codex/
 #     requirements.toml allows the plugin marketplace at this path, so it is
 #     not moved.
 #   - No auth.json and no config.toml of yours: only your gateway token
@@ -252,7 +252,9 @@ main() {
     resolve_codex_security_paths
     detect_shell
     if [[ "${DRY_RUN}" -eq 0 ]]; then
+        # chmod too: mkdir does not change a directory that is already there.
         (umask 077 && mkdir -p "${CODEX_SECURITY_DIR}")
+        chmod 700 "${CODEX_SECURITY_DIR}"
     fi
     parse_all_git_includes
     init_sandbox_path

@@ -118,6 +118,10 @@ check '... and stops the launch' contains "${OUT}" 'exit=1'
 T="$(mktemp -d "${TMPDIR:-/tmp}/bwcodex-security-test.XXXXXX")"
 trap 'rm -rf "${T}"' EXIT
 mkdir -p "${T}/home" "${T}/repo"
+# The blocked-path list reads them; a real launch sets them in
+# resolve_common_paths.
+XDG_CONFIG_HOME="${T}/home/.config"
+XDG_DATA_HOME="${T}/home/.local/share"
 
 # mounts: the repository and Codex home mounts for a home in ${T}
 mounts() (
