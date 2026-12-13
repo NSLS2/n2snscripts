@@ -158,6 +158,15 @@ check '... and says where it points' contains "${OUT}" "resolves to ${T}/h2/.ssh
 mkdir -p "${T}/h3/.codex" "${T}/h3/elsewhere/plugins/codex-security"
 ln -s "${T}/h3/elsewhere" "${T}/h3/.codex/state"
 check 'a symlink higher up is refused too' contains "$(resolve_in "${T}/h3")" 'exit=1'
+OUT="$(
+    # shellcheck disable=SC2329  # called by _check_bind_safe in the library
+    _bwrap_load_blocked_prefixes() {
+        _BWRAP_BLOCKED_LIST=("${T}/h1/.codex/state/plugins/codex-security/secret")
+    }
+    mkdir -p "${T}/h1/.codex/state/plugins/codex-security/secret"
+    resolve_in "${T}/h1"
+)"
+check 'a state directory holding a blocked path is refused' contains "${OUT}" 'contains the blocked path'
 
 M="$(
     _PWD="${T}/repo"

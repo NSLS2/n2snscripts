@@ -182,6 +182,7 @@ resolve_codex_security_paths() {
         echo "Error: ${CODEX_SECURITY_DIR} resolves to ${_real}; it must be a real directory inside ${CODEX_HOME_DIR}, with no symlink on the way." >&2
         exit 1
     fi
+    _check_bind_safe "${_real}" "Codex Security state directory"
 }
 
 # ~/.codex is a tmpfs with only the scanner's state directory bound in.
