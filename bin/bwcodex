@@ -475,6 +475,23 @@ build_managed_skills() {
     build_managed_ro_bind /etc/codex/skills /etc/codex/skills
 }
 
+# _codex_fs_type PATH
+#   Print the filesystem type of PATH (a function so the tests can change it).
+_codex_fs_type() {
+    stat -f -c %T -- "$1" 2> /dev/null
+}
+
+# _codex_auth_run_check DIR
+#   Exit unless DIR is a real directory of yours on a tmpfs: XDG_RUNTIME_DIR
+#   pointing into the home directory, or a symlink, would put a ChatGPT
+#   sign-in back on disk.
+_codex_auth_run_check() {
+    if [[ -L "$1" || ! -d "$1" || ! -O "$1" || "$(_codex_fs_type "$1")" != tmpfs ]]; then
+        echo "Error: $1 must be a directory of yours on a tmpfs, not a symlink, so that a ChatGPT sign-in is not written to disk (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
+        exit 1
+    fi
+}
+
 # ── Codex home (ephemeral tmpfs + selective persistence) ─────────
 # Mount the home dir as ephemeral tmpfs, then selectively bind-mount
 # the files and directories that must persist across sessions.
@@ -559,7 +576,8 @@ build_codex_home_mount() {
         echo "Warning: ${CODEX_AUTH_FILE} is no longer used; bwcodex keeps a ChatGPT sign-in in ${CODEX_AUTH_RUN_DIR}. Remove it: rm ${CODEX_AUTH_FILE}" >&2
     fi
     if [[ "${INIT_AUTH}" -eq 1 && ! -e "${CODEX_AUTH_RUN_DIR}" && "${DRY_RUN}" -eq 0 ]]; then
-        if ! (umask 077 && mkdir -p "${CODEX_AUTH_RUN_DIR}"); then
+        _codex_auth_run_check "${CODEX_AUTH_RUN_DIR%/*}"
+        if ! (umask 077 && mkdir "${CODEX_AUTH_RUN_DIR}"); then
             echo "Error: cannot create ${CODEX_AUTH_RUN_DIR} (is there a runtime directory? XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
             exit 1
         fi
@@ -571,8 +589,9 @@ build_codex_home_mount() {
     # --init-auth asks for them on purpose.
     if [[ "${INIT_AUTH}" -eq 1 || -z "$(codex_gateway_token)" ]] && _persist_bind_wanted "${CODEX_AUTH_RUN_DIR}"; then
         # bwrap and Codex both follow symlinks, which could lead back to NFS.
-        if [[ -L "${CODEX_AUTH_RUN_DIR}" || -L "${CODEX_AUTH_RUN_FILE}" ]]; then
-            echo "Error: ${CODEX_AUTH_RUN_DIR} or ${CODEX_AUTH_RUN_FILE} is a symlink; refusing to mount it." >&2
+        [[ -e "${CODEX_AUTH_RUN_DIR}" ]] && _codex_auth_run_check "${CODEX_AUTH_RUN_DIR}"
+        if [[ -L "${CODEX_AUTH_RUN_FILE}" ]]; then
+            echo "Error: ${CODEX_AUTH_RUN_FILE} is a symlink; refusing to mount it." >&2
             exit 1
         fi
         BWRAP_ARGS+=(--bind "${CODEX_AUTH_RUN_DIR}" "${CODEX_AUTH_RUN_DIR}"

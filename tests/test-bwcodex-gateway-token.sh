@@ -259,6 +259,9 @@ SYSTEM_CODEX_REQUIREMENTS_FILE=/nonexistent
 CODEX_AUTH_RUN_DIR="${HOMEDIR}/run/bwcodex"
 CODEX_AUTH_RUN_FILE="${CODEX_AUTH_RUN_DIR}/auth.json"
 mkdir -p "${CODEX_AUTH_RUN_DIR}"
+# The test directory is not a tmpfs; FS_TYPE says what the check sees.
+FS_TYPE=tmpfs
+_codex_fs_type() { printf '%s\n' "${FS_TYPE}"; }
 DRY_RUN=1
 PERSIST_CONFIG=0
 
@@ -316,8 +319,23 @@ rm -rf "${CODEX_AUTH_RUN_DIR}"
 mkdir -p "${HOMEDIR}/elsewhere"
 ln -s "${HOMEDIR}/elsewhere" "${CODEX_AUTH_RUN_DIR}"
 OUT="$(mount_rc)"
-check 'a symlinked runtime directory is refused' contains "${OUT}" 'is a symlink'
+check 'a symlinked runtime directory is refused' contains "${OUT}" 'not a symlink'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
 rm -f "${CODEX_AUTH_RUN_DIR}"
+
+# A runtime directory that is not a tmpfs (XDG_RUNTIME_DIR in the home
+# directory, say) is refused, both to create and to mount.
+mkdir -p "${CODEX_AUTH_RUN_DIR}"
+FS_TYPE=nfs
+OUT="$(mount_rc)"
+check 'a runtime directory on NFS is not mounted' contains "${OUT}" 'on a tmpfs'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rm -rf "${CODEX_AUTH_RUN_DIR}"
+INIT_AUTH=1
+OUT="$(mount_rc)"
+check '--init-auth on NFS: refused' contains "${OUT}" 'on a tmpfs'
+check '... and nothing is created' test ! -e "${CODEX_AUTH_RUN_DIR}"
+FS_TYPE=tmpfs
 INIT_AUTH=0
 
 # ── key mode ────────────────────────────────────────────────────────────

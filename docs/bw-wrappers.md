@@ -2316,8 +2316,11 @@ backups.
   the file too, `rm /run/user/$(id -u)/bwcodex/auth.json`.
 - A `~/.codex/auth.json` left on the host from earlier versions is not used, and
   each launch warns until it is removed (`rm ~/.codex/auth.json`).
-- A symlink at `/run/user/UID/bwcodex` or at the `auth.json` in it is refused,
-  because bwrap and Codex follow symlinks and it could lead back to NFS.
+- The directory must be yours and on a tmpfs, and neither it nor the
+  `auth.json` in it may be a symlink: otherwise `--init-auth` refuses to create
+  it and launches refuse to mount it. bwrap and Codex follow symlinks, and an
+  `XDG_RUNTIME_DIR` that points into the home directory would put the sign-in
+  back on NFS.
 
 Raw `codex` and `codex-security` outside the sandbox still use
 `~/.codex/auth.json`.
