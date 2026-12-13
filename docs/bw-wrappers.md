@@ -2276,9 +2276,8 @@ Three approved auth paths:
   configured in `~/.codex/config.toml`) — provider block points at
   `https://${AIFAPIM_HOST}/openai/v1` with `x-api-key` header; the
   wrapper plumbs `AIFAPIM_HOST` and `AIFAPIM_API_KEY` through.
-- **BNL ITD ChatGPT subscription** — `codex login` OAuth flow persists
-  tokens to `~/.codex/auth.json`. Run once with `--init-auth` to make
-  that file persist across sandbox invocations.
+- **BNL ITD ChatGPT subscription** — `codex login` OAuth flow. See
+  [ChatGPT sign-in: kept off the home directory](#chatgpt-sign-in-kept-off-the-home-directory).
 
 `-p, --profile` is Codex's own option, not a [profile](#profiles) (that is
 `--bwprofile`), and goes to `codex` unchanged. Since
@@ -2293,6 +2292,27 @@ binary (also for `--exec codex`, not for other `--exec` commands). The `complian
 sets the same key in `/etc/codex/config.toml`, but the requirements file has no
 analytics key, so a `config.toml` in your home would override it; a command-line
 override is the top layer.
+
+### ChatGPT sign-in: kept off the home directory
+
+A ChatGPT sign-in (the access and refresh tokens in `auth.json`) is never
+stored in the home directory, which is usually NFS and kept in snapshots and
+backups.
+
+- Without `--init-auth` the sign-in lives in the sandbox's `~/.codex` tmpfs and
+  is lost when the session ends.
+- `bwcodex --init-auth` creates `/run/user/UID/bwcodex/auth.json` (directory
+  0700, file 0600, on the runtime tmpfs). Later `bwcodex` launches on the same
+  host bind it at `~/.codex/auth.json` while it exists, so a sign-in lasts
+  across sessions until the last login session on that host ends (or the host
+  reboots); then run `--init-auth` again. It is per host.
+- A `~/.codex/auth.json` left on the host from earlier versions is not used, and
+  each launch warns until it is removed (`rm ~/.codex/auth.json`).
+- A symlink at the runtime file or its directory is refused, because bwrap
+  would follow it.
+
+Raw `codex` and `codex-security` outside the sandbox still use
+`~/.codex/auth.json`.
 
 ### Codex with your own token (no key)
 
@@ -2319,8 +2339,8 @@ only. Nothing is written to `config.toml`:
 - It has no `env_key`: Codex does not allow an `auth` command together with
   one, so the key provider of `config.toml` cannot be reused. The model still
   comes from `config.toml`.
-- `~/.codex/auth.json` (a ChatGPT login) is not mounted in this mode, unless
-  you pass `--init-auth`. The session has no use for it, and Codex tries to
+- A ChatGPT sign-in (`auth.json`) is not mounted in this mode, unless you
+  pass `--init-auth`. The session has no use for it, and Codex tries to
   refresh a ChatGPT login even when the provider does not use it, so an expired
   one would end the session with "your refresh token has expired".
 - `AIFAPIM_API_KEY` is not passed into the sandbox in this mode, and the

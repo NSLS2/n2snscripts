@@ -256,7 +256,9 @@ CODEX_HISTORY_FILE="${CODEX_HOME_DIR}/history.jsonl"
 CODEX_DAEMON_SETTINGS_FILE="${CODEX_HOME_DIR}/app-server-daemon/settings.json"
 SYSTEM_CODEX_CONFIG_FILE=/nonexistent
 SYSTEM_CODEX_REQUIREMENTS_FILE=/nonexistent
-printf '{}\n' > "${CODEX_AUTH_FILE}"
+CODEX_AUTH_RUN_FILE="${HOMEDIR}/run/bwcodex/auth.json"
+mkdir -p "${CODEX_AUTH_RUN_FILE%/*}"
+printf '{}\n' > "${CODEX_AUTH_RUN_FILE}"
 DRY_RUN=1
 PERSIST_CONFIG=0
 
@@ -269,11 +271,44 @@ home_args() {
     build_codex_home_mount > /dev/null 2>&1
     printf '%s' "${BWRAP_ARGS[*]}"
 }
-AUTH_BIND="--bind ${CODEX_AUTH_FILE} ${CODEX_AUTH_FILE}"
-check 'no token: auth.json is bound' contains "$(home_args '' 0)" "${AUTH_BIND}"
+AUTH_BIND="--bind ${CODEX_AUTH_RUN_FILE} ${CODEX_AUTH_FILE}"
+check 'no token: auth.json is bound from the runtime directory' contains "$(home_args '' 0)" "${AUTH_BIND}"
 check 'token: auth.json is not bound' lacks "$(home_args yes 0)" "${AUTH_BIND}"
 check 'token with --init-auth: auth.json is bound' contains "$(home_args yes 1)" "${AUTH_BIND}"
+
+# A ~/.codex/auth.json on the host (NFS) is never bound, and a warning says so.
+printf '{}\n' > "${CODEX_AUTH_FILE}"
+check 'the home auth.json is not bound' lacks "$(home_args '' 0)" "--bind ${CODEX_AUTH_FILE} "
+OUT="$(build_codex_home_mount 2>&1 > /dev/null)"
+check '... and a warning says it is no longer used' contains "${OUT}" 'is no longer used'
+rm -f "${CODEX_AUTH_FILE}"
+
+# --init-auth creates the runtime file (not on --dry-run); without it nothing is made.
+rm -rf "${CODEX_AUTH_RUN_FILE%/*}"
 DRY_RUN=0
+home_args '' 0 > /dev/null
+check 'no --init-auth: nothing is created' test ! -e "${CODEX_AUTH_RUN_FILE}"
+check '... and nothing is bound' lacks "$(home_args '' 0)" "${CODEX_AUTH_FILE}"
+OUT="$(home_args '' 1)"
+check '--init-auth: the runtime file is created' test -f "${CODEX_AUTH_RUN_FILE}"
+check '... private' test "$(stat -c %a "${CODEX_AUTH_RUN_FILE}")" = 600
+check '... in a private directory' test "$(stat -c %a "${CODEX_AUTH_RUN_FILE%/*}")" = 700
+check '... and bound' contains "${OUT}" "${AUTH_BIND}"
+check 'no home auth.json is created' test ! -e "${CODEX_AUTH_FILE}"
+
+# A symlinked runtime file (it could lead back to NFS) is refused.
+rm -f "${CODEX_AUTH_RUN_FILE}"
+printf '{}\n' > "${HOMEDIR}/elsewhere.json"
+ln -s "${HOMEDIR}/elsewhere.json" "${CODEX_AUTH_RUN_FILE}"
+# mount_rc: build_codex_home_mount's messages, then its exit code
+mount_rc() (
+    trap 'echo "exit=$?"' EXIT
+    { build_codex_home_mount > /dev/null; } 2>&1
+)
+OUT="$(mount_rc)"
+check 'a symlinked runtime file is refused' contains "${OUT}" 'is a symlink'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rm -f "${CODEX_AUTH_RUN_FILE}"
 INIT_AUTH=0
 
 # ── key mode ────────────────────────────────────────────────────────────
