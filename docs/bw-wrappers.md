@@ -2301,15 +2301,23 @@ backups.
 
 - Without `--init-auth` the sign-in lives in the sandbox's `~/.codex` tmpfs and
   is lost when the session ends.
-- `bwcodex --init-auth` creates `/run/user/UID/bwcodex/auth.json` (directory
-  0700, file 0600, on the runtime tmpfs). Later `bwcodex` launches on the same
-  host bind it at `~/.codex/auth.json` while it exists, so a sign-in lasts
-  across sessions until the last login session on that host ends (or the host
-  reboots); then run `--init-auth` again. It is per host.
+- `bwcodex --init-auth` creates the directory `/run/user/UID/bwcodex` (mode
+  0700, on the runtime tmpfs). While it exists, `bwcodex` launches on that host
+  bind it and make `~/.codex/auth.json` a symlink to
+  `/run/user/UID/bwcodex/auth.json`. Codex saves a sign-in through the link (a
+  temporary file and a rename in the target's directory), and reads a missing
+  target as signed out. A sign-in therefore lasts across sessions until the
+  last login session on that host ends (or the host reboots); then run
+  `--init-auth` again. It is per host.
+- Why not a file: a bind-mounted `auth.json` cannot be replaced by a rename,
+  and Codex 0.175.0 reads a `{}` placeholder as a broken ChatGPT sign-in
+  (`plan type is required for chatgpt authentication`).
+- `codex logout` removes only the link; the tokens are revoked, but to remove
+  the file too, `rm /run/user/$(id -u)/bwcodex/auth.json`.
 - A `~/.codex/auth.json` left on the host from earlier versions is not used, and
   each launch warns until it is removed (`rm ~/.codex/auth.json`).
-- A symlink at the runtime file or its directory is refused, because bwrap
-  would follow it.
+- A symlink at `/run/user/UID/bwcodex` or at the `auth.json` in it is refused,
+  because bwrap and Codex follow symlinks and it could lead back to NFS.
 
 Raw `codex` and `codex-security` outside the sandbox still use
 `~/.codex/auth.json`.
