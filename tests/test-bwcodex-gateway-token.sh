@@ -324,6 +324,14 @@ check 'a symlinked runtime directory is refused' contains "${OUT}" 'not a symlin
 check '... and stops the launch' lacks "${OUT}" 'exit=0'
 rm -f "${CODEX_AUTH_RUN_DIR}"
 
+# The directory is always /run/user/UID/bwcodex, whatever XDG_RUNTIME_DIR says.
+OUT="$(
+    XDG_RUNTIME_DIR="${HOMEDIR}/elsewhere" CODEX_HOME="${CODEX_HOME_DIR}"
+    resolve_codex_paths 2> /dev/null
+    printf '%s' "${CODEX_AUTH_RUN_DIR}"
+)"
+check 'the runtime directory ignores XDG_RUNTIME_DIR' test "${OUT}" = "/run/user/$(id -u)/bwcodex"
+
 # A runtime directory others can write to is refused: they could replace
 # auth.json.
 mkdir -m 770 "${CODEX_AUTH_RUN_DIR}"

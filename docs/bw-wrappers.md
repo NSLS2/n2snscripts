@@ -2319,9 +2319,13 @@ backups.
 - The directory must be yours, on a tmpfs and mode 0700 (no group or other
   access, so nobody else can replace `auth.json`), and neither it nor the
   `auth.json` in it may be a symlink: otherwise `--init-auth` refuses to create
-  it and launches refuse to mount it. bwrap and Codex follow symlinks, and an
-  `XDG_RUNTIME_DIR` that points into the home directory would put the sign-in
-  back on NFS.
+  it and launches refuse to mount it, because bwrap and Codex follow symlinks.
+  The path is always `/run/user/UID/bwcodex`, whatever `XDG_RUNTIME_DIR` says,
+  so that every directory above it belongs to root.
+- If `codex login` is run again while signed in and replaces the link instead
+  of writing through it, the new sign-in stays in the sandbox and is lost at
+  exit; nothing reaches the home directory. Sign in again after the next
+  `--init-auth`.
 
 Raw `codex` and `codex-security` outside the sandbox still use
 `~/.codex/auth.json`.

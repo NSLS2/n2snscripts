@@ -413,7 +413,8 @@ resolve_codex_paths() {
     CODEX_CONFIG_FILE="${CODEX_HOME_DIR}/config.toml"
     CODEX_AGENTS_FILE="${CODEX_HOME_DIR}/AGENTS.md"
     CODEX_AUTH_FILE="${CODEX_HOME_DIR}/auth.json"
-    CODEX_AUTH_RUN_DIR="$(_n2c_runtime_dir)/bwcodex"
+    # Fixed, not XDG_RUNTIME_DIR: the parents of /run/user/UID are root's.
+    CODEX_AUTH_RUN_DIR="/run/user/$(id -u)/bwcodex"
     CODEX_AUTH_RUN_FILE="${CODEX_AUTH_RUN_DIR}/auth.json"
     CODEX_SESSIONS_DIR="${CODEX_HOME_DIR}/sessions"
     CODEX_LOG_DIR="${CODEX_HOME_DIR}/log"
@@ -483,15 +484,14 @@ _codex_fs_type() {
 
 # _codex_auth_run_check DIR
 #   Exit unless DIR is a real directory of yours on a tmpfs that only you can
-#   enter: XDG_RUNTIME_DIR pointing into the home directory, or a symlink,
-#   would put a ChatGPT sign-in back on disk, and another user who can write
-#   to it could replace auth.json.
+#   enter: a symlink could put a ChatGPT sign-in back on disk, and another
+#   user who can write to it could replace auth.json.
 _codex_auth_run_check() {
     local _mode
     _mode="$(stat -c %a -- "$1" 2> /dev/null || echo 777)"
     if [[ -L "$1" || ! -d "$1" || ! -O "$1" || "$(_codex_fs_type "$1")" != tmpfs ]] ||
         ((8#${_mode} & 8#077)); then
-        echo "Error: $1 must be a directory of yours on a tmpfs, mode 0700 (no group or other access), not a symlink, so that a ChatGPT sign-in is not written to disk or exposed (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
+        echo "Error: $1 must be a directory of yours on a tmpfs, mode 0700 (no group or other access), not a symlink, so that a ChatGPT sign-in is not written to disk or exposed." >&2
         exit 1
     fi
 }
@@ -582,7 +582,7 @@ build_codex_home_mount() {
     if [[ "${INIT_AUTH}" -eq 1 && ! -e "${CODEX_AUTH_RUN_DIR}" && "${DRY_RUN}" -eq 0 ]]; then
         _codex_auth_run_check "${CODEX_AUTH_RUN_DIR%/*}"
         if ! (umask 077 && mkdir "${CODEX_AUTH_RUN_DIR}"); then
-            echo "Error: cannot create ${CODEX_AUTH_RUN_DIR} (is there a runtime directory? XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
+            echo "Error: cannot create ${CODEX_AUTH_RUN_DIR} (is there a login session on this host? /run/user/$(id -u) is made by systemd-logind)." >&2
             exit 1
         fi
         echo "Created ${CODEX_AUTH_RUN_DIR}: a ChatGPT sign-in now lasts until you log out of this host." >&2
