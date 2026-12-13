@@ -169,9 +169,19 @@ HELP_EOF
 }
 
 resolve_codex_security_paths() {
+    local _home_real _real
     CODEX_HOME_DIR="${CODEX_HOME:-${_HOME}/.codex}"
     CODEX_SECURITY_DIR="${CODEX_HOME_DIR}/state/plugins/codex-security"
     _check_dir_safe "${CODEX_HOME_DIR}" "CODEX_HOME"
+    # bwrap follows a symlink in the bind source, so a link anywhere below the
+    # Codex home (state, plugins or codex-security) could bind ~/.ssh
+    # read-write.  The directory must resolve to the same path inside it.
+    _home_real="$(readlink -m -- "${CODEX_HOME_DIR}")"
+    _real="$(readlink -m -- "${CODEX_SECURITY_DIR}")"
+    if [[ "${_real}" != "${_home_real}/state/plugins/codex-security" ]]; then
+        echo "Error: ${CODEX_SECURITY_DIR} resolves to ${_real}; it must be a real directory inside ${CODEX_HOME_DIR}, with no symlink on the way." >&2
+        exit 1
+    fi
 }
 
 # ~/.codex is a tmpfs with only the scanner's state directory bound in.

@@ -139,6 +139,26 @@ check 'the scanner state is read-write' \
 check 'no auth.json' lacks "${M}" 'auth.json'
 check 'no config.toml of yours' lacks "${M}" "${T}/home/.codex/config.toml"
 
+# resolve_in HOME: resolve_codex_security_paths for that home; prints the
+# exit code.
+resolve_in() (
+    _HOME="$1"
+    unset CODEX_HOME
+    trap 'printf "exit=%s\n" "$?"' EXIT
+    resolve_codex_security_paths 2>&1
+)
+mkdir -p "${T}/h1/.codex/state/plugins/codex-security"
+check 'a real state directory is accepted' contains "$(resolve_in "${T}/h1")" 'exit=0'
+check 'a state directory not made yet is accepted' contains "$(resolve_in "${T}/h0")" 'exit=0'
+mkdir -p "${T}/h2/.ssh" "${T}/h2/.codex/state/plugins"
+ln -s "${T}/h2/.ssh" "${T}/h2/.codex/state/plugins/codex-security"
+OUT="$(resolve_in "${T}/h2")"
+check 'a symlinked state directory is refused' contains "${OUT}" 'exit=1'
+check '... and says where it points' contains "${OUT}" "resolves to ${T}/h2/.ssh"
+mkdir -p "${T}/h3/.codex" "${T}/h3/elsewhere/plugins/codex-security"
+ln -s "${T}/h3/elsewhere" "${T}/h3/.codex/state"
+check 'a symlink higher up is refused too' contains "$(resolve_in "${T}/h3")" 'exit=1'
+
 M="$(
     _PWD="${T}/repo"
     BWRAP_ARGS=()
