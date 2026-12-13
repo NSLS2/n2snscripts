@@ -22,6 +22,7 @@ docs/   Per-script and per-library documentation
 | `bla` | beamline-agent: start a beamline coding agent as the agent service account | [docs/beamline-agent.md](docs/beamline-agent.md) |
 | `bwclaude` | Claude CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwcodex` | OpenAI Codex CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
+| `bwcodex-security` | Codex Security CLI in a bubblewrap sandbox, through the AI gateway | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwcopilot` | GitHub Copilot CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwopencode` | OpenCode in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwopencode2` | OpenCode 2 (`opencode2`) in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
@@ -100,6 +101,7 @@ bwopenchamber [bwopenchamber-options]
 bwclaude   [bwclaude-options]   [claude arguments...]
 bwcopilot  [bwcopilot-options]  [copilot arguments...]
 bwcodex    [bwcodex-options]    [codex arguments...]
+bwcodex-security [bwcodex-security-options] SUBCOMMAND [arguments...]
 ```
 
 Common wrapper options:

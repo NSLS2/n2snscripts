@@ -585,44 +585,25 @@ build_ssl_cert_file_mount() {
 # provider preflight passes for gateway-routed setups (the real auth
 # is the x-api-key header sourced from AIFAPIM_API_KEY via the
 # provider's env_http_headers).
-# The gateway token (n2c-token "aifapim") when --n2c-token mounted it, else
-# nothing: your own Entra token and no key.  Not a --ro-path that looks like it.
-codex_gateway_token() {
-    local _p _found=""
-    for _p in ${N2C_TOKEN_FILES[@]+"${N2C_TOKEN_FILES[@]}"}; do
-        if [[ "${_p}" == */aifapim/token && "${N2C_GATEWAY:-}" != off ]]; then
-            _found="${_p}"
-        fi
-    done
-    printf '%s' "${_found}"
-}
-
 build_codex_env() {
-    # Codex runs auth.command (a `cat` of the token file, which n2c-token renews
-    # in place) when it starts, every 5 minutes and after an authentication
-    # retry, and sends the result as Authorization: Bearer.
-    local _gw_token _provider
+    # The gateway token (n2c-token "aifapim") when --n2c-token mounted it, else
+    # nothing: your own Entra token and no key.
+    local _gw_token
     _gw_token="$(codex_gateway_token)"
     add_codex_telemetry_flag
 
     # AIFAPIM gateway config
     pass_through_if_set AIFAPIM_HOST
     if [[ -n "${_gw_token}" ]]; then
-        # The path goes into a TOML string that Codex runs with its command.
-        if [[ ! "${_gw_token}" =~ ^[A-Za-z0-9/._-]+$ ]]; then
-            echo "Error: the aifapim token path '${_gw_token}' may only contain letters, digits and / . _ -" >&2
-            exit 1
-        fi
+        codex_gateway_provider "${_gw_token}"
         # A whole provider and the choice of it, on the command line for this
-        # session only (never written to config.toml).  It needs its own
-        # provider: an auth command cannot be combined with env_key.  Put it
-        # right after the binary, in the command the library runs: a later
-        # position could follow a "--".  AIFAPIM_API_KEY stays on the host.
+        # session only (never written to config.toml).  Put it right after the
+        # binary, in the command the library runs: a later position could
+        # follow a "--".  AIFAPIM_API_KEY stays on the host.
         if [[ "${_TOOL_CMD[0]:-}" == codex || "${_TOOL_CMD[0]:-}" == */codex ]]; then
-            _provider="{name=\"NSLS-II AI gateway (your token)\", base_url=\"https://${AIFAPIM_HOST:-aigw.nsls2.bnl.gov}/openai/v1\", wire_api=\"responses\", auth={command=\"cat\", args=[\"${_gw_token}\"]}}"
             _TOOL_CMD=("${_TOOL_CMD[0]}"
                 -c 'model_provider="nsls2-hermes-token"'
-                -c "model_providers.nsls2-hermes-token=${_provider}"
+                -c "model_providers.nsls2-hermes-token=${CODEX_GATEWAY_PROVIDER}"
                 "${_TOOL_CMD[@]:1}")
         fi
     else

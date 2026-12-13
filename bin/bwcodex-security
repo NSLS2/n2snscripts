@@ -1,0 +1,287 @@
+#!/usr/bin/env bash
+# bwcodex-security — Run the Codex Security CLI (npm @openai/codex-security)
+# inside a bubblewrap (bwrap) sandbox, through the NSLS-II AI gateway with your
+# own token.
+#
+# Why: the scanner starts its own bundled Codex, which may read the whole
+# filesystem, writes only to the scan directory and has its requests to leave
+# that sandbox approved automatically.  This outer sandbox is what keeps the
+# home directory (~/.ssh, other credentials) out of reach.
+#
+# The sandbox provides filesystem isolation:
+#   - Current directory (its git root): read-only.  Run it from the
+#     repository to scan.  --patch and --create-pr cannot write there.
+#   - Codex home (~/.codex or $CODEX_HOME): tmpfs, except
+#     state/plugins/codex-security (read-write): scan results, the workbench
+#     database and the scanner's own Codex home.  The results hold source
+#     excerpts: the directory is created private (0700).  /etc/codex/
+#     requirements.toml allows the plugin marketplace at this path, so it is
+#     not moved.
+#   - No auth.json and no config.toml of yours: only your gateway token
+#     (n2c-token "aifapim"), read-only.  No API key reaches the sandbox.
+#   - /etc/codex/config.toml and requirements.toml: read-only.
+#   - npm global prefix (the CLI and its bundled Codex), pixi home (a Python
+#     for the plugin), git config: read-only.
+#   - Everything else as in the other bw* launchers (masked binaries, private
+#     network, clean environment).
+#
+# Built-in options, put right after the subcommand (yours come later and
+# win):
+#   scan, scan-components, policy:
+#     --auth api-key, the gateway provider (10 request and stream retries),
+#     one thread per session (no subagents), approval_policy="never" (no
+#     requests to leave the scanner's sandbox are granted) and
+#     analytics.enabled=false.
+#   validate, verify-fix, patch (skill commands, which refuse other keys):
+#     --auth api-key, the gateway provider and analytics.enabled=false.
+#   Other subcommands get nothing; bulk-scan clones repositories and is not
+#   supported.
+#
+# Usage:
+#   bwcodex-security [bwcodex-security-options] SUBCOMMAND [arguments...]
+#   bwcodex-security --help
+
+set -euo pipefail
+
+SCRIPT_DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+# shellcheck source=../lib/bwrap_sandbox_lib.sh
+source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
+
+SCAN_SUBCOMMANDS=(scan scan-components policy)
+SKILL_SUBCOMMANDS=(validate verify-fix patch)
+SYSTEM_CODEX_FILES=(/etc/codex/config.toml /etc/codex/requirements.toml)
+
+parse_wrapper_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --help | -h)
+                SHOW_HELP=1
+                shift
+                ;;
+            --dry-run)
+                DRY_RUN=1
+                shift
+                ;;
+            --exec)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --exec requires a command argument." >&2
+                    exit 1
+                fi
+                # shellcheck disable=SC2034  # read by bwrap_resolve_tool in the library
+                TEST_CMD="$2"
+                shift 2
+                ;;
+            --new-session)
+                # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh (sandboxed_exec)
+                FORCE_NEW_SESSION=1
+                shift
+                ;;
+            --n2c-token)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --n2c-token requires a token name or 'all'." >&2
+                    exit 1
+                fi
+                add_n2c_token "$2"
+                shift 2
+                ;;
+            --no-sandbox-context)
+                # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
+                SANDBOX_CONTEXT_ENABLED=0
+                shift
+                ;;
+            --share-net)
+                net_set_share
+                shift
+                ;;
+            --net-backend)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --net-backend requires pasta or slirp4netns." >&2
+                    exit 1
+                fi
+                net_set_backend "$2"
+                shift 2
+                ;;
+            --ro-path)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --ro-path requires a path argument." >&2
+                    exit 1
+                fi
+                EXTRA_RO_PATHS+=("$2")
+                shift 2
+                ;;
+            --rw-path)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --rw-path requires a path argument." >&2
+                    exit 1
+                fi
+                EXTRA_RW_PATHS+=("$2")
+                shift 2
+                ;;
+            *)
+                break
+                ;;
+        esac
+    done
+    # shellcheck disable=SC2034  # consumed by library's print_dry_run/launch_sandbox
+    TOOL_ARGS=("$@")
+}
+
+show_help() {
+    cat << 'HELP_EOF'
+bwcodex-security — the Codex Security CLI inside a bubblewrap sandbox
+
+Run it from the repository to scan; that directory is mounted read-only.
+It uses only your own AI gateway token (n2c-token "aifapim"): run
+`n2c-token login` on the host first.
+
+Wrapper options (consumed before codex-security sees the command line):
+  -h, --help      Show this message followed by codex-security's own help.
+  --dry-run       Print the bwrap command that would be run, then exit.
+  --exec CMD      Run CMD inside the sandbox instead of codex-security
+                  (no options are added to it).
+  --new-session   Force bwrap --new-session (detaches the terminal).
+  --n2c-token NAME
+                  Mount another N2C access token read-only.  May be repeated.
+  --no-sandbox-context
+                  Do not mount the sandbox description at ~/.sandbox/AGENTS.md.
+  --ro-path PATH  Mount PATH read-only, for example a --knowledge-base or the
+                  main checkout's .git of a linked worktree
+                  (--ro-path "$(git rev-parse --git-common-dir)").
+  --rw-path PATH  Mount PATH read-write, for example an --output-dir.
+                  Blocked for both: $HOME and ancestors, ~/.ssh, ~/.gnupg and
+                  the other credential locations listed in docs/bw-wrappers.md.
+
+Added right after the subcommand (later options of yours win):
+  scan, scan-components, policy:
+    --auth api-key, the gateway provider (nsls2-hermes-token, 10 retries),
+    features.multi_agent_v2.max_concurrent_threads_per_session=1,
+    approval_policy="never", analytics.enabled=false
+  validate, verify-fix, patch:
+    --auth api-key, the gateway provider, analytics.enabled=false
+
+Python 3.10 or newer with tomli is needed for scans.  Once, on the host:
+  pixi global install --environment codex-security python=3.12 tomli
+then pass --python ~/.pixi/envs/codex-security/bin/python, or set PYTHON.
+
+HELP_EOF
+    net_print_help
+    bwrap_show_tool_help codex-security
+}
+
+resolve_codex_security_paths() {
+    CODEX_HOME_DIR="${CODEX_HOME:-${_HOME}/.codex}"
+    CODEX_SECURITY_DIR="${CODEX_HOME_DIR}/state/plugins/codex-security"
+    _check_dir_safe "${CODEX_HOME_DIR}" "CODEX_HOME"
+}
+
+# ~/.codex is a tmpfs with only the scanner's state directory bound in.
+build_codex_security_home_mount() {
+    local _f
+    _emit_home_intermediate_dirs "${CODEX_HOME_DIR}"
+    BWRAP_ARGS+=(--tmpfs "${CODEX_HOME_DIR}")
+    _emit_home_intermediate_dirs "${CODEX_SECURITY_DIR}"
+    BWRAP_ARGS+=(--bind "${CODEX_SECURITY_DIR}" "${CODEX_SECURITY_DIR}")
+    for _f in "${SYSTEM_CODEX_FILES[@]}"; do
+        if [[ -f "${_f}" ]]; then
+            BWRAP_ARGS+=(--ro-bind "${_f}" "${_f}")
+        fi
+    done
+}
+
+_in_list() { # _in_list WORD LIST...
+    local _w="$1" _x
+    shift
+    for _x in "$@"; do
+        [[ "${_x}" == "${_w}" ]] && return 0
+    done
+    return 1
+}
+
+# Put the built-in options right after the subcommand.  `scan import` reads
+# a findings file and takes none of them.
+build_codex_security_args() {
+    local _sub="${TOOL_ARGS[0]:-}" _token
+    local -a _add=()
+    [[ -z "${TEST_CMD}" ]] || return 0
+    _token="$(codex_gateway_token)"
+    if [[ -z "${_token}" ]]; then
+        echo "Error: bwcodex-security needs your own AI gateway token (n2c-token \"aifapim\")." >&2
+        echo "       Run \`n2c-token login\` on the host (and do not set N2C_GATEWAY=off)." >&2
+        exit 2
+    fi
+    codex_gateway_provider "${_token}" 'request_max_retries=10, stream_max_retries=10'
+    [[ "${_sub}" == scan && "${TOOL_ARGS[1]:-}" == import ]] && return 0
+    if _in_list "${_sub}" "${SCAN_SUBCOMMANDS[@]}" "${SKILL_SUBCOMMANDS[@]}"; then
+        _add=(--auth api-key
+            --codex 'model_provider="nsls2-hermes-token"'
+            --codex "model_providers.nsls2-hermes-token=${CODEX_GATEWAY_PROVIDER}"
+            --codex 'analytics.enabled=false')
+    fi
+    if _in_list "${_sub}" "${SCAN_SUBCOMMANDS[@]}"; then
+        _add+=(--codex 'features.multi_agent_v2.max_concurrent_threads_per_session=1'
+            --codex 'approval_policy="never"')
+    fi
+    [[ ${#_add[@]} -gt 0 ]] || return 0
+    TOOL_ARGS=("${_sub}" "${_add[@]}" "${TOOL_ARGS[@]:1}")
+}
+
+main() {
+    bwrap_check_account
+    parse_wrapper_args "$@"
+
+    if [[ "${SHOW_HELP}" -eq 1 ]]; then
+        show_help
+    fi
+
+    bwrap_resolve_tool codex-security
+
+    detect_kernel_capabilities
+    detect_net_capabilities
+    resolve_common_paths
+    resolve_codex_security_paths
+    detect_shell
+    if [[ "${DRY_RUN}" -eq 0 ]]; then
+        (umask 077 && mkdir -p "${CODEX_SECURITY_DIR}")
+    fi
+    parse_all_git_includes
+    init_sandbox_path
+
+    build_base_sandbox
+    build_proc_dev_tmp
+    build_sys_mounts
+    build_etc_mounts
+    build_net_isolation
+    build_home_tmpfs
+    build_workdir_mount ro
+    n2c_auto_gateway_token
+    build_n2c_token_mounts
+    build_codex_security_home_mount
+    build_git_mounts
+    build_pixi_mounts
+    build_pkg_cache_mounts
+    build_nsls2_mount
+    build_dynamic_tool_mounts
+    build_extra_path_mounts
+
+    build_env_vars
+    pass_through_if_set AIFAPIM_HOST
+    pass_through_if_set CODEX_HOME
+    pass_through_if_set PYTHON
+    pass_through_if_set CODEX_SECURITY_LOG_LEVEL
+    build_codex_security_args
+    # shellcheck disable=SC2034  # consumed by sourced bwrap_sandbox_lib.sh
+    SANDBOX_CONTEXT_NOTES=()
+    build_sandbox_context bwcodex-security
+
+    build_binary_masks
+
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        print_dry_run
+    else
+        launch_sandbox
+    fi
+}
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

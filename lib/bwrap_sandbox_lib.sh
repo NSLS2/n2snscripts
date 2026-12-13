@@ -1684,6 +1684,39 @@ n2c_auto_gateway_token() {
     return 0
 }
 
+# codex_gateway_token
+#   Print the gateway token (n2c-token "aifapim") when build_n2c_token_mounts
+#   mounted it, else nothing; N2C_GATEWAY=off also gives nothing.  Not a
+#   --ro-path that looks like it.  Used by bwcodex and bwcodex-security.
+codex_gateway_token() {
+    local _p _found=""
+    for _p in ${N2C_TOKEN_FILES[@]+"${N2C_TOKEN_FILES[@]}"}; do
+        if [[ "${_p}" == */aifapim/token && "${N2C_GATEWAY:-}" != off ]]; then
+            _found="${_p}"
+        fi
+    done
+    printf '%s' "${_found}"
+}
+
+# codex_gateway_provider TOKEN [EXTRA]
+#   Set CODEX_GATEWAY_PROVIDER to the TOML inline table of a Codex model
+#   provider that calls the gateway's Responses API with your own token.  Codex
+#   runs its auth command (a `cat` of TOKEN, which n2c-token renews in place)
+#   when it starts, every 5 minutes and after an authentication retry, and sends
+#   the result as Authorization: Bearer.  It needs a provider of its own: an
+#   auth command cannot be combined with env_key.  EXTRA (TOML keys, comma
+#   separated) goes into the table.  The path goes into a TOML string that Codex
+#   runs, so anything but a plain path stops the launch.
+codex_gateway_provider() {
+    local _token="$1" _extra="${2:+, $2}"
+    if [[ ! "${_token}" =~ ^[A-Za-z0-9/._-]+$ ]]; then
+        echo "Error: the aifapim token path '${_token}' may only contain letters, digits and / . _ -" >&2
+        exit 1
+    fi
+    # shellcheck disable=SC2034  # read by the launchers (bwcodex, bwcodex-security)
+    CODEX_GATEWAY_PROVIDER="{name=\"NSLS-II AI gateway (your token)\", base_url=\"https://${AIFAPIM_HOST:-aigw.nsls2.bnl.gov}/openai/v1\", wire_api=\"responses\"${_extra}, auth={command=\"cat\", args=[\"${_token}\"]}}"
+}
+
 # The credentials are checked the way ssh checks a private key: a directory or
 # token that someone else could read or replace is refused.  The credentials
 # directory belongs to you (n2c-token keeps your own session tokens there) or
@@ -4497,7 +4530,12 @@ build_home_tmpfs() {
 # find .git and identify the project (sessions are keyed to the repo).
 # Otherwise fall back to binding just $PWD.
 # Sets globals: _BIND_DIR, _GIT_ROOT
+# build_workdir_mount [ro]
+#   Bind the working directory (its git root, if any) read-write, or read-only
+#   with "ro" (bwcodex-security: the scanner must not change what it scans).
 build_workdir_mount() {
+    local _bind=--bind
+    [[ "${1:-}" == ro ]] && _bind=--ro-bind
     _BIND_DIR="${_PWD}"
     _GIT_ROOT="$(git -C "${_PWD}" rev-parse --show-toplevel 2> /dev/null || true)"
     if [[ -n "${_GIT_ROOT}" ]]; then
@@ -4524,7 +4562,7 @@ build_workdir_mount() {
     # bind mount point, so only its ancestors are pre-created.
     _emit_home_intermediate_dirs "${_BIND_DIR}"
     BWRAP_ARGS+=(
-        --bind "${_BIND_DIR}" "${_BIND_DIR}"
+        "${_bind}" "${_BIND_DIR}" "${_BIND_DIR}"
     )
     # Register the read-write tree so a tool resolved from inside it (e.g.
     # node_modules/.bin or .pixi/envs/*/bin on PATH) does not get an --ro-bind

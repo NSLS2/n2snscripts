@@ -6,7 +6,7 @@ masked privileged binaries, ephemeral auth on shared accounts, and
 filesystem isolation from the rest of the host. See the NSLS-II
 coding-agents documentation for the policy these wrappers implement.
 
-All six wrappers use the shared library `lib/bwrap_sandbox_lib.sh`
+All seven wrappers use the shared library `lib/bwrap_sandbox_lib.sh`
 for sandbox construction (`bwopenchamber` through `bwopencode2`, which it
 sources). Each wrapper's `--help` is the authoritative
 option list; the tables below summarise the common surface.
@@ -2352,6 +2352,99 @@ Additional options:
 Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 agent tool calls. The outer `bwrap` here is complementary — it scopes
 the entire Codex process tree, not just agent-issued commands.
+
+## `bwcodex-security`
+
+Runs the [Codex Security CLI](https://learn.chatgpt.com/docs/security/cli)
+(npm `@openai/codex-security`, commands `codex-security` and `cs`) inside a
+bubblewrap sandbox, through the AI gateway with your own token.
+
+```text
+bwcodex-security [bwcodex-security-options] SUBCOMMAND [arguments...]
+```
+
+Run it from the repository to scan, for example:
+
+```bash
+cd ~/Projects/myrepo
+bwcodex-security scan . --headless \
+  --python ~/.pixi/envs/codex-security/bin/python
+```
+
+### Why it is needed
+
+The CLI starts its own bundled Codex. With its default scan profile that Codex
+may read the whole filesystem (`:root`), writes only to the scan directory and
+has requests to leave its sandbox reviewed automatically
+(`approvals_reviewer = auto_review`), so it can be granted more without asking
+you. Scan processes also inherit the caller's environment. The outer sandbox is
+what keeps `~/.ssh`, other credentials and the rest of the home directory out
+of reach, and it starts from the launchers' short list of environment variables.
+
+### What it mounts
+
+- The current directory (its git root) **read-only**. The scanner cannot
+  change what it scans: `--patch` and `--create-pr` fail. Mount a directory for
+  them with `--rw-path` if you want them.
+- `~/.codex` (or `$CODEX_HOME`) as a tmpfs, with only
+  `state/plugins/codex-security/` bound read-write: scan results, the
+  workbench database (`workbench.sqlite3`) and the scanner's own Codex home. The
+  directory is created private (mode 0700) on the first run, because results
+  hold source excerpts and vulnerability details. It is not moved:
+  `/etc/codex/requirements.toml` allows the plugin's local marketplace at
+  `~/.codex/state/plugins/codex-security/codex-home/sdk-marketplace` (Ansible,
+  `nsls2_codex_security_hosts` and `nsls2_codex_security_users`).
+- No `auth.json` and no `config.toml` of yours; `/etc/codex/config.toml` and
+  `requirements.toml` read-only.
+- Your gateway token (`n2c-token` name `aifapim`), read-only. It is required:
+  without it, or with `N2C_GATEWAY=off`, the launch stops (exit 2). No API key
+  is passed in.
+- The npm global prefix (the CLI and its bundled Codex), the pixi home and git
+  configuration, read-only, as in the other launchers.
+- An `--output-dir`, a `--knowledge-base` or prompt files outside the
+  repository need `--rw-path` or `--ro-path`.
+
+Scanning a linked git worktree: its `.git` file points into the main checkout,
+which is not mounted. Add `--ro-path "$(git rev-parse --git-common-dir)"`.
+
+### Options it adds
+
+They go right after the subcommand, so any you give later win.
+
+| Subcommand | Added |
+| --- | --- |
+| `scan`, `scan-components`, `policy` | `--auth api-key`; the provider `nsls2-hermes-token` (as in `bwcodex`, plus `request_max_retries=10` and `stream_max_retries=10`); `features.multi_agent_v2.max_concurrent_threads_per_session=1` (no subagents; the default is 9); `approval_policy="never"` (requests to leave the scanner's sandbox are refused, not reviewed); `analytics.enabled=false` |
+| `validate`, `verify-fix`, `patch` | `--auth api-key`, the provider and `analytics.enabled=false` only: these run as skills, which refuse other `--codex` keys |
+| `scan import`, everything else | nothing |
+
+`bulk-scan` clones repositories into its output directory and does not fit the
+read-only working directory; it is not supported. Nothing is added to an
+`--exec` command.
+
+The gateway deployment is shared, and the scanner's default effort is `xhigh`:
+a standard scan of a repository of 77 files used 3.7 million tokens in its first
+three minutes. Consider `--effort` and `--path` for a first run.
+
+### Python
+
+Scans need Python 3.10 or newer with `tomli` (RHEL 8 has 3.9). Set it up once
+on the host:
+
+```bash
+pixi global install --environment codex-security python=3.12 tomli
+```
+
+Then pass `--python ~/.pixi/envs/codex-security/bin/python` or set `PYTHON`,
+which is passed into the sandbox (as is `CODEX_SECURITY_LOG_LEVEL`).
+
+### Its network
+
+The private network of the other launchers. Port 443 reaches every site, not
+only the gateway.
+
+Wrapper options: `--help`, `--dry-run`, `--exec`, `--new-session`,
+`--n2c-token`, `--no-sandbox-context`, `--share-net`, `--net-backend`,
+`--ro-path`, `--rw-path` (see [Common options](#common-options)).
 
 ## `lib/bwrap_sandbox_lib.sh`
 
