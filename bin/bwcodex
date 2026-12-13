@@ -482,12 +482,16 @@ _codex_fs_type() {
 }
 
 # _codex_auth_run_check DIR
-#   Exit unless DIR is a real directory of yours on a tmpfs: XDG_RUNTIME_DIR
-#   pointing into the home directory, or a symlink, would put a ChatGPT
-#   sign-in back on disk.
+#   Exit unless DIR is a real directory of yours on a tmpfs that only you can
+#   enter: XDG_RUNTIME_DIR pointing into the home directory, or a symlink,
+#   would put a ChatGPT sign-in back on disk, and another user who can write
+#   to it could replace auth.json.
 _codex_auth_run_check() {
-    if [[ -L "$1" || ! -d "$1" || ! -O "$1" || "$(_codex_fs_type "$1")" != tmpfs ]]; then
-        echo "Error: $1 must be a directory of yours on a tmpfs, not a symlink, so that a ChatGPT sign-in is not written to disk (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
+    local _mode
+    _mode="$(stat -c %a -- "$1" 2> /dev/null || echo 777)"
+    if [[ -L "$1" || ! -d "$1" || ! -O "$1" || "$(_codex_fs_type "$1")" != tmpfs ]] ||
+        ((8#${_mode} & 8#077)); then
+        echo "Error: $1 must be a directory of yours on a tmpfs, mode 0700 (no group or other access), not a symlink, so that a ChatGPT sign-in is not written to disk or exposed (XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-unset})." >&2
         exit 1
     fi
 }

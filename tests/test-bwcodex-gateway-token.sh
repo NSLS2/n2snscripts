@@ -258,7 +258,8 @@ SYSTEM_CODEX_CONFIG_FILE=/nonexistent
 SYSTEM_CODEX_REQUIREMENTS_FILE=/nonexistent
 CODEX_AUTH_RUN_DIR="${HOMEDIR}/run/bwcodex"
 CODEX_AUTH_RUN_FILE="${CODEX_AUTH_RUN_DIR}/auth.json"
-mkdir -p "${CODEX_AUTH_RUN_DIR}"
+# Private, like /run/user/UID: the check refuses group or other access.
+mkdir -m 700 "${CODEX_AUTH_RUN_DIR%/*}" "${CODEX_AUTH_RUN_DIR}"
 # The test directory is not a tmpfs; FS_TYPE says what the check sees.
 FS_TYPE=tmpfs
 _codex_fs_type() { printf '%s\n' "${FS_TYPE}"; }
@@ -323,9 +324,17 @@ check 'a symlinked runtime directory is refused' contains "${OUT}" 'not a symlin
 check '... and stops the launch' lacks "${OUT}" 'exit=0'
 rm -f "${CODEX_AUTH_RUN_DIR}"
 
+# A runtime directory others can write to is refused: they could replace
+# auth.json.
+mkdir -m 770 "${CODEX_AUTH_RUN_DIR}"
+OUT="$(mount_rc)"
+check 'a group-writable runtime directory is refused' contains "${OUT}" 'mode 0700'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rmdir "${CODEX_AUTH_RUN_DIR}"
+
 # A runtime directory that is not a tmpfs (XDG_RUNTIME_DIR in the home
 # directory, say) is refused, both to create and to mount.
-mkdir -p "${CODEX_AUTH_RUN_DIR}"
+mkdir -m 700 "${CODEX_AUTH_RUN_DIR}"
 FS_TYPE=nfs
 OUT="$(mount_rc)"
 check 'a runtime directory on NFS is not mounted' contains "${OUT}" 'on a tmpfs'

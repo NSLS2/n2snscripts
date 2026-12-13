@@ -2316,7 +2316,8 @@ backups.
   the file too, `rm /run/user/$(id -u)/bwcodex/auth.json`.
 - A `~/.codex/auth.json` left on the host from earlier versions is not used, and
   each launch warns until it is removed (`rm ~/.codex/auth.json`).
-- The directory must be yours and on a tmpfs, and neither it nor the
+- The directory must be yours, on a tmpfs and mode 0700 (no group or other
+  access, so nobody else can replace `auth.json`), and neither it nor the
   `auth.json` in it may be a symlink: otherwise `--init-auth` refuses to create
   it and launches refuse to mount it. bwrap and Codex follow symlinks, and an
   `XDG_RUNTIME_DIR` that points into the home directory would put the sign-in
