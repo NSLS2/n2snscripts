@@ -2402,8 +2402,8 @@ of reach, and it starts from the launchers' short list of environment variables.
 - Your gateway token (`n2c-token` name `aifapim`), read-only. It is required:
   without it, or with `N2C_GATEWAY=off`, the launch stops (exit 2). No API key
   is passed in.
-- The npm global prefix (the CLI and its bundled Codex), the pixi home and git
-  configuration, read-only, as in the other launchers.
+- The npm global prefix (the CLI and its bundled Codex), `~/bin`, the pixi
+  home and git configuration, read-only, as in the other launchers.
 - An `--output-dir`, a `--knowledge-base` or prompt files outside the
   repository need `--rw-path` or `--ro-path`.
 
