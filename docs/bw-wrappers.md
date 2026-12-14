@@ -2363,6 +2363,9 @@ bubblewrap sandbox, through the AI gateway with your own token.
 bwcodex-security [bwcodex-security-options] SUBCOMMAND [arguments...]
 ```
 
+`bwcs` is a short name for it (a symlink in `bin/`), as `cs` is for
+`codex-security`.
+
 Run it from the repository to scan, for example:
 
 ```bash

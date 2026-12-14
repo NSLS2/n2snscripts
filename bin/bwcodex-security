@@ -37,7 +37,7 @@
 #   Other subcommands get nothing; bulk-scan clones repositories and is not
 #   supported.
 #
-# Usage:
+# Usage (bwcs, a symlink to this file, is the short name):
 #   bwcodex-security [bwcodex-security-options] SUBCOMMAND [arguments...]
 #   bwcodex-security --help
 
@@ -128,7 +128,7 @@ parse_wrapper_args() {
 
 show_help() {
     cat << 'HELP_EOF'
-bwcodex-security — the Codex Security CLI inside a bubblewrap sandbox
+bwcodex-security (short name: bwcs) — the Codex Security CLI inside a bubblewrap sandbox
 
 Run it from the repository to scan; that directory is mounted read-only.
 It uses only your own AI gateway token (n2c-token "aifapim"): run

@@ -180,5 +180,7 @@ M="$(
 )"
 check 'build_workdir_mount without ro is still read-write' contains "${M}" "--bind ${T}/repo ${T}/repo"
 
+check 'bwcs is a symlink to bwcodex-security' test "$(readlink "${ROOT}/bin/bwcs")" = bwcodex-security
+
 printf '\n%s passed, %s failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
