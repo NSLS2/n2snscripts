@@ -242,8 +242,8 @@ EXTRA_RO_PATHS=()
 
 # ── auth.json: not in token mode ────────────────────────────────────────
 # Codex tries to refresh a ChatGPT login even when the provider does not use
-# it, so an expired one there fails a gateway session.  The file is bound only
-# without the token, or when --init-auth asks for it.
+# it, so an expired one there fails a gateway session.  The sign-in is linked
+# only without the token, or when --init-auth asks for it.
 
 HOMEDIR="$(mktemp -d "${ROOT}/.codexhome-test.XXXXXX")"
 trap 'rm -rf "${CREDS%/creds}" "${HOMEDIR}"' EXIT
@@ -256,7 +256,13 @@ CODEX_HISTORY_FILE="${CODEX_HOME_DIR}/history.jsonl"
 CODEX_DAEMON_SETTINGS_FILE="${CODEX_HOME_DIR}/app-server-daemon/settings.json"
 SYSTEM_CODEX_CONFIG_FILE=/nonexistent
 SYSTEM_CODEX_REQUIREMENTS_FILE=/nonexistent
-printf '{}\n' > "${CODEX_AUTH_FILE}"
+CODEX_AUTH_RUN_DIR="${HOMEDIR}/run/bwcodex"
+CODEX_AUTH_RUN_FILE="${CODEX_AUTH_RUN_DIR}/auth.json"
+# Private, like /run/user/UID: the check refuses group or other access.
+mkdir -m 700 "${CODEX_AUTH_RUN_DIR%/*}" "${CODEX_AUTH_RUN_DIR}"
+# The test directory is not a tmpfs; FS_TYPE says what the check sees.
+FS_TYPE=tmpfs
+_codex_fs_type() { printf '%s\n' "${FS_TYPE}"; }
 DRY_RUN=1
 PERSIST_CONFIG=0
 
@@ -269,11 +275,84 @@ home_args() {
     build_codex_home_mount > /dev/null 2>&1
     printf '%s' "${BWRAP_ARGS[*]}"
 }
-AUTH_BIND="--bind ${CODEX_AUTH_FILE} ${CODEX_AUTH_FILE}"
-check 'no token: auth.json is bound' contains "$(home_args '' 0)" "${AUTH_BIND}"
-check 'token: auth.json is not bound' lacks "$(home_args yes 0)" "${AUTH_BIND}"
-check 'token with --init-auth: auth.json is bound' contains "$(home_args yes 1)" "${AUTH_BIND}"
+# The runtime directory is bound and auth.json is a symlink into it: Codex
+# saves through the link and reads a missing target as signed out.
+AUTH_BIND="--bind ${CODEX_AUTH_RUN_DIR} ${CODEX_AUTH_RUN_DIR} --symlink ${CODEX_AUTH_RUN_FILE} ${CODEX_AUTH_FILE}"
+check 'no token: auth.json links into the runtime directory' contains "$(home_args '' 0)" "${AUTH_BIND}"
+check 'token: auth.json is not linked' lacks "$(home_args yes 0)" "${CODEX_AUTH_RUN_DIR}"
+check 'token with --init-auth: auth.json is linked' contains "$(home_args yes 1)" "${AUTH_BIND}"
+
+# A ~/.codex/auth.json on the host (NFS) is never bound, and a warning says so.
+printf '{}\n' > "${CODEX_AUTH_FILE}"
+check 'the home auth.json is not bound' lacks "$(home_args '' 0)" "--bind ${CODEX_AUTH_FILE} "
+OUT="$(build_codex_home_mount 2>&1 > /dev/null)"
+check '... and a warning says it is no longer used' contains "${OUT}" 'is no longer used'
+rm -f "${CODEX_AUTH_FILE}"
+
+# --init-auth creates the runtime directory, and no file (a {} placeholder
+# reads as a broken ChatGPT sign-in); not on --dry-run.  Without it nothing is
+# made.
+rm -rf "${CODEX_AUTH_RUN_DIR}"
 DRY_RUN=0
+home_args '' 0 > /dev/null
+check 'no --init-auth: nothing is created' test ! -e "${CODEX_AUTH_RUN_DIR}"
+check '... and nothing is linked' lacks "$(home_args '' 0)" "${CODEX_AUTH_FILE}"
+OUT="$(home_args '' 1)"
+check '--init-auth: the runtime directory is created' test -d "${CODEX_AUTH_RUN_DIR}"
+check '... private' test "$(stat -c %a "${CODEX_AUTH_RUN_DIR}")" = 700
+check '... with no placeholder file' test ! -e "${CODEX_AUTH_RUN_FILE}"
+check '... and linked' contains "${OUT}" "${AUTH_BIND}"
+check 'no home auth.json is created' test ! -e "${CODEX_AUTH_FILE}"
+check 'later launches link it without --init-auth' contains "$(home_args '' 0)" "${AUTH_BIND}"
+
+# mount_rc: build_codex_home_mount's messages, then its exit code
+mount_rc() (
+    trap 'echo "exit=$?"' EXIT
+    { build_codex_home_mount > /dev/null; } 2>&1
+)
+# A symlink at the runtime file or directory (it could lead back to NFS) is refused.
+printf '{}\n' > "${HOMEDIR}/elsewhere.json"
+ln -s "${HOMEDIR}/elsewhere.json" "${CODEX_AUTH_RUN_FILE}"
+OUT="$(mount_rc)"
+check 'a symlinked runtime file is refused' contains "${OUT}" 'is a symlink'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rm -rf "${CODEX_AUTH_RUN_DIR}"
+mkdir -p "${HOMEDIR}/elsewhere"
+ln -s "${HOMEDIR}/elsewhere" "${CODEX_AUTH_RUN_DIR}"
+OUT="$(mount_rc)"
+check 'a symlinked runtime directory is refused' contains "${OUT}" 'not a symlink'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rm -f "${CODEX_AUTH_RUN_DIR}"
+
+# The directory is always /run/user/UID/bwcodex, whatever XDG_RUNTIME_DIR says.
+OUT="$(
+    XDG_RUNTIME_DIR="${HOMEDIR}/elsewhere" CODEX_HOME="${CODEX_HOME_DIR}"
+    resolve_codex_paths 2> /dev/null
+    printf '%s' "${CODEX_AUTH_RUN_DIR}"
+)"
+check 'the runtime directory ignores XDG_RUNTIME_DIR' test "${OUT}" = "/run/user/$(id -u)/bwcodex"
+
+# A runtime directory others can write to is refused: they could replace
+# auth.json.
+mkdir -m 770 "${CODEX_AUTH_RUN_DIR}"
+OUT="$(mount_rc)"
+check 'a group-writable runtime directory is refused' contains "${OUT}" 'mode 0700'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rmdir "${CODEX_AUTH_RUN_DIR}"
+
+# A runtime directory that is not a tmpfs (XDG_RUNTIME_DIR in the home
+# directory, say) is refused, both to create and to mount.
+mkdir -m 700 "${CODEX_AUTH_RUN_DIR}"
+FS_TYPE=nfs
+OUT="$(mount_rc)"
+check 'a runtime directory on NFS is not mounted' contains "${OUT}" 'on a tmpfs'
+check '... and stops the launch' lacks "${OUT}" 'exit=0'
+rm -rf "${CODEX_AUTH_RUN_DIR}"
+INIT_AUTH=1
+OUT="$(mount_rc)"
+check '--init-auth on NFS: refused' contains "${OUT}" 'on a tmpfs'
+check '... and nothing is created' test ! -e "${CODEX_AUTH_RUN_DIR}"
+FS_TYPE=tmpfs
 INIT_AUTH=0
 
 # ── key mode ────────────────────────────────────────────────────────────

@@ -14,9 +14,10 @@
 #       https://${AIFAPIM_HOST}/openai/v1 with x-api-key header;
 #       wrapper plumbs AIFAPIM_HOST + AIFAPIM_API_KEY through.  Set
 #       OPENAI_API_KEY=dummy on the host or rely on the wrapper default.
-#   - BNL ITD ChatGPT subscription — `codex login` OAuth flow persists
-#       tokens to ~/.codex/auth.json.  Run once with --init-auth to make
-#       that file persist across sandbox invocations.
+#   - BNL ITD ChatGPT subscription — `codex login` OAuth flow.  The tokens
+#       stay in the sandbox and are lost at exit, unless --init-auth keeps
+#       them in /run/user/UID/bwcodex/auth.json (never in the home
+#       directory) until the last login session on the host ends.
 #
 # Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 # agent tool calls.  The outer bwrap here is complementary — it scopes
@@ -39,8 +40,10 @@
 #     - AGENTS.md: bind-mounted read-only (if it exists)
 #     - packages/: tmpfs; managed daemon package copied from the CLI on each run
 #     - app-server-daemon/settings.json: ephemeral, disables daemon auto-update
-#     - auth.json: bind-mounted read-write only if it already exists on host;
-#         --init-auth creates a {} stub for first-time ChatGPT-login setup
+#     - auth.json: a symlink to /run/user/UID/bwcodex/auth.json, with that
+#         directory bound read-write, only if the directory exists;
+#         --init-auth creates it.  A ~/.codex/auth.json on the host is no
+#         longer used (a warning says so)
 #     - Everything else (tmp/, state.toml, features/, ...): tmpfs, discarded on exit
 #   - Authoring directories (~/.codex/skills, ~/.codex/prompts): read-write,
 #     always created on the host, so definitions authored in the sandbox
@@ -80,11 +83,12 @@
 #   --exec CMD      Run CMD inside the sandbox instead of codex.
 #                   Useful for running one-off commands, scripts, or diagnostic tools
 #                   inside the fully-configured sandbox environment.
-#   --init-auth     Create ~/.codex/auth.json on the host so that ChatGPT-login
-#                   OAuth tokens persist across sessions.  Only meaningful for the
-#                   BNL ITD ChatGPT subscription auth path; has no effect for
-#                   gateway-routed setups.  On shared accounts, do NOT use this
-#                   flag — tokens will be ephemeral by default.
+#   --init-auth     Create /run/user/UID/bwcodex so that ChatGPT-login
+#                   OAuth tokens persist across sessions on this host until you
+#                   log out (the runtime tmpfs, not the home directory).  Only
+#                   meaningful for the BNL ITD ChatGPT subscription auth path.
+#                   On shared accounts, do NOT use this flag — tokens will be
+#                   ephemeral by default.
 #   --persist-config Bind ~/.codex/config.toml read-write into the sandbox so
 #                   writes persist across sessions.  Default: config.toml is
 #                   copied to a per-session staging file; host file is unchanged.
@@ -315,11 +319,12 @@ Wrapper options (consumed before codex sees the command line):
                            bwcodex --exec bash -c 'env | sort'
                   CMD itself is split on whitespace; pass arguments that need
                   quoting as separate words after it, as above.
-  --init-auth     Create ~/.codex/auth.json on the host so that ChatGPT-login
-                  OAuth tokens persist across sessions.  Only meaningful for the
-                  BNL ITD ChatGPT subscription auth path; has no effect for
-                  gateway-routed setups.  On shared accounts, do NOT use this
-                  flag — tokens will be ephemeral by default.
+  --init-auth     Create /run/user/UID/bwcodex so that ChatGPT-login
+                  OAuth tokens persist across sessions on this host until you
+                  log out (the runtime tmpfs, not the home directory).  Only
+                  meaningful for the BNL ITD ChatGPT subscription auth path.
+                  On shared accounts, do NOT use this flag — tokens will be
+                  ephemeral by default.
   --persist-config Bind ~/.codex/config.toml read-write into the sandbox so
                   Codex can persist project trust decisions and other
                   config.toml mutations across sessions.  WARNING: this
@@ -389,14 +394,16 @@ Authentication:
                          command line, whose auth command reads the token file
                          that n2c-token renews.  Needs the gateway's
                          user role (ask DSSI).  Used even when AIFAPIM_API_KEY
-                         is set; ~/.codex/auth.json is not mounted then.
+                         is set; no ChatGPT sign-in is mounted then.
                          N2C_GATEWAY=off uses the key instead.
     - Personal key:      deprecated, advanced use.  Set AIFAPIM_API_KEY (e.g.
                          via `load_dotenv`) and keep OPENAI_API_KEY=dummy.  See
                          ~/.codex/config.toml for the
                          [model_providers.nsls2-hermes] block.
-    - ChatGPT login:     run `bwcodex --init-auth` once, then `bwcodex` and
-                         `codex login` to populate ~/.codex/auth.json.
+    - ChatGPT login:     run `bwcodex --init-auth` once per login session on
+                         the host and `codex login` inside it; the sign-in is
+                         kept in /run/user/UID/bwcodex/auth.json until you log
+                         out.
 
 HELP_EOF
     net_print_help
@@ -413,6 +420,9 @@ resolve_codex_paths() {
     CODEX_CONFIG_FILE="${CODEX_HOME_DIR}/config.toml"
     CODEX_AGENTS_FILE="${CODEX_HOME_DIR}/AGENTS.md"
     CODEX_AUTH_FILE="${CODEX_HOME_DIR}/auth.json"
+    # Fixed, not XDG_RUNTIME_DIR: the parents of /run/user/UID are root's.
+    CODEX_AUTH_RUN_DIR="/run/user/$(id -u)/bwcodex"
+    CODEX_AUTH_RUN_FILE="${CODEX_AUTH_RUN_DIR}/auth.json"
     CODEX_SESSIONS_DIR="${CODEX_HOME_DIR}/sessions"
     CODEX_LOG_DIR="${CODEX_HOME_DIR}/log"
     CODEX_SKILLS_DIR="${CODEX_HOME_DIR}/skills"
@@ -473,15 +483,35 @@ build_managed_skills() {
     build_managed_ro_bind /etc/codex/skills /etc/codex/skills
 }
 
+# _codex_fs_type PATH
+#   Print the filesystem type of PATH (a function so the tests can change it).
+_codex_fs_type() {
+    stat -f -c %T -- "$1" 2> /dev/null
+}
+
+# _codex_auth_run_check DIR
+#   Exit unless DIR is a real directory of yours on a tmpfs that only you can
+#   enter: a symlink could put a ChatGPT sign-in back on disk, and another
+#   user who can write to it could replace auth.json.
+_codex_auth_run_check() {
+    local _mode
+    _mode="$(stat -c %a -- "$1" 2> /dev/null || echo 777)"
+    if [[ -L "$1" || ! -d "$1" || ! -O "$1" || "$(_codex_fs_type "$1")" != tmpfs ]] ||
+        ((8#${_mode} & 8#077)); then
+        echo "Error: $1 must be a directory of yours on a tmpfs, mode 0700 (no group or other access), not a symlink, so that a ChatGPT sign-in is not written to disk or exposed." >&2
+        exit 1
+    fi
+}
+
 # ── Codex home (ephemeral tmpfs + selective persistence) ─────────
 # Mount the home dir as ephemeral tmpfs, then selectively bind-mount
 # the files and directories that must persist across sessions.
 #
-# auth.json is only bind-mounted if it already exists on the host.
-# If absent, codex creates it inside the tmpfs — the token is usable
-# for the session but discarded on exit.  This is the desired
-# behaviour for shared accounts.  On a personal account using
-# ChatGPT login, run with --init-auth once to bootstrap persistent auth.
+# auth.json is linked into the runtime tmpfs only if --init-auth has made
+# that directory (see the end of the function).  If not, codex creates it in the
+# tmpfs — the token is usable for the session but discarded on exit.  This is
+# the desired behaviour for shared accounts.  On a personal account using
+# ChatGPT login, run with --init-auth once per login session.
 build_codex_home_mount() {
     # Create intermediate --dir entries if CODEX_HOME_DIR is nested under
     # $HOME.  CODEX_HOME_DIR is the tmpfs mount point, so only its ancestors
@@ -543,21 +573,40 @@ build_codex_home_mount() {
     bwrap_fd_from_data "Codex daemon settings" '{"updater":{"autoUpdateEnabled":false}}'
     BWRAP_ARGS+=(--file "${_BWRAP_FD}" "${CODEX_DAEMON_SETTINGS_FILE}")
 
-    # auth.json: only persist if it already exists on the host.
-    # Use --init-auth on first run to bootstrap persistent ChatGPT-login auth.
-    # File creation is skipped on --dry-run to keep that mode side-effect-free.
-    if [[ "${INIT_AUTH}" -eq 1 ]] && [[ ! -f "${CODEX_AUTH_FILE}" ]]; then
-        if [[ "${DRY_RUN}" -eq 0 ]]; then
-            ( umask 077 && printf '{}\n' > "${CODEX_AUTH_FILE}" )
-            echo "Created ${CODEX_AUTH_FILE} — auth tokens will persist after this session." >&2
+    # auth.json (a ChatGPT sign-in) is kept on the runtime tmpfs
+    # (CODEX_AUTH_RUN_DIR), never in the home directory, which is often NFS
+    # with snapshots and backups.  --init-auth creates the directory; while it
+    # exists, launches bind it and make ~/.codex/auth.json a symlink into it,
+    # until the last login session on this host ends.  Codex saves through the
+    # link (a temporary file and a rename in the target's directory), and a
+    # missing target reads as signed out.  A file cannot be used instead: the
+    # rename fails on a bind-mounted file, and a {} placeholder reads as a
+    # broken ChatGPT sign-in.  Without --init-auth the sign-in stays in the
+    # sandbox tmpfs and is lost at exit.  Creation is skipped on --dry-run.
+    if [[ -e "${CODEX_AUTH_FILE}" || -L "${CODEX_AUTH_FILE}" ]]; then
+        echo "Warning: ${CODEX_AUTH_FILE} is no longer used; bwcodex keeps a ChatGPT sign-in in ${CODEX_AUTH_RUN_DIR}. Remove it: rm ${CODEX_AUTH_FILE}" >&2
+    fi
+    if [[ "${INIT_AUTH}" -eq 1 && ! -e "${CODEX_AUTH_RUN_DIR}" && "${DRY_RUN}" -eq 0 ]]; then
+        _codex_auth_run_check "${CODEX_AUTH_RUN_DIR%/*}"
+        if ! (umask 077 && mkdir "${CODEX_AUTH_RUN_DIR}"); then
+            echo "Error: cannot create ${CODEX_AUTH_RUN_DIR} (is there a login session on this host? /run/user/$(id -u) is made by systemd-logind)." >&2
+            exit 1
         fi
+        echo "Created ${CODEX_AUTH_RUN_DIR}: a ChatGPT sign-in now lasts until you log out of this host." >&2
     fi
     # Not with the gateway token: the session has no use for ChatGPT credentials,
     # and Codex tries to refresh them even when the provider does not use them,
     # so an expired login there fails with "your refresh token has expired".
     # --init-auth asks for them on purpose.
-    if [[ "${INIT_AUTH}" -eq 1 || -z "$(codex_gateway_token)" ]] && _persist_bind_wanted "${CODEX_AUTH_FILE}"; then
-        BWRAP_ARGS+=(--bind "${CODEX_AUTH_FILE}" "${CODEX_AUTH_FILE}")
+    if [[ "${INIT_AUTH}" -eq 1 || -z "$(codex_gateway_token)" ]] && _persist_bind_wanted "${CODEX_AUTH_RUN_DIR}"; then
+        # bwrap and Codex both follow symlinks, which could lead back to NFS.
+        [[ -e "${CODEX_AUTH_RUN_DIR}" ]] && _codex_auth_run_check "${CODEX_AUTH_RUN_DIR}"
+        if [[ -L "${CODEX_AUTH_RUN_FILE}" ]]; then
+            echo "Error: ${CODEX_AUTH_RUN_FILE} is a symlink; refusing to mount it." >&2
+            exit 1
+        fi
+        BWRAP_ARGS+=(--bind "${CODEX_AUTH_RUN_DIR}" "${CODEX_AUTH_RUN_DIR}"
+            --symlink "${CODEX_AUTH_RUN_FILE}" "${CODEX_AUTH_FILE}")
     fi
 }
 
