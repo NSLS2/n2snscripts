@@ -670,7 +670,9 @@ serve_check_args() {
 serve_port_is_free() {
     local _addr="$1" _port="$2"
     if command -v python3 > /dev/null 2>&1; then
-        python3 -c '
+        # -I: the current directory is the project, which the sandbox writes;
+        # without it a socket.py there would run here, outside the sandbox.
+        python3 -I -c '
 import socket, sys
 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -1718,25 +1720,12 @@ build_managed_extras() {
 # outside the repo so it survives `git clean -xfd` on the host, and so
 # repository-supplied .opencode/ content cannot inject config or plugins.
 #
-# The persistent directory is keyed by a hash of the bind dir path,
-# stored on the host under ~/.local/share/opencode2/opencode/project-dotfiles/<hash>/.
-# Inside the sandbox, this is bind-mounted on top of <repo>/.opencode/.
+# The persistent directory is keyed by a hash of the bind dir path, stored on
+# the host next to the data directory, never inside it (the sandbox mounts the
+# data directory read-write): <data dir>.project-dotfiles/<hash>/.  Inside
+# the sandbox, it is bind-mounted on top of <repo>/.opencode/.
 build_persistent_dotdir() {
-    [[ -n "${_GIT_ROOT}" ]] || return 0
-
-    local _repo_hash
-    _repo_hash="$(printf '%s' "${_GIT_ROOT}" | sha256sum)"
-    _repo_hash="${_repo_hash:0:16}"
-    local _persist_dir="${OC2_DATA_SRC}/project-dotfiles/${_repo_hash}"
-    # The host mkdir is skipped on --dry-run (no host-state changes); the
-    # bind is still emitted so the printed command matches a real run.
-    if [[ "${DRY_RUN}" -eq 0 ]]; then
-        mkdir -p "${_persist_dir}"
-    fi
-
-    BWRAP_ARGS+=(
-        --bind "${_persist_dir}" "${_GIT_ROOT}/.opencode"
-    )
+    bind_persistent_dotdir "${OC2_DATA_SRC}.project-dotfiles" "${OC2_DATA_SRC}/project-dotfiles"
 }
 
 # ── OpenCode 2 config (read-only, symlinks resolved) ─────────────

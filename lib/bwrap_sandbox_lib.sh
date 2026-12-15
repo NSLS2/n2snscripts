@@ -132,8 +132,8 @@ SANDBOX_PATH=""
 SANDBOX_SHELL=""
 # NAME=VALUE entries for variables forwarded from the host (pass_through_if_set,
 # forward_env_by_prefix) and other values that may be secret.  They are given
-# to bwrap through `env -i` (see launch_sandbox) rather than as --setenv
-# arguments, so they never appear on bwrap's command line.
+# to bwrap through the environment loader (see launch_sandbox) rather than as
+# --setenv arguments, so they never appear on any command line.
 SANDBOX_ENV=()
 
 # Kernel capability flags (set by detect_kernel_capabilities)
@@ -967,7 +967,9 @@ parse_git_includes() {
         [[ -n "${resolved}" ]] || resolved="${visible}"
 
         # Deduplicate on the raw path as written (see _GIT_INCLUDE_SEEN)
-        if [[ -e "${resolved}" ]] && [[ -z "${_GIT_INCLUDE_SEEN["${path_val}"]:-}" ]]; then
+        # Regular files only: a directory named by an include would be mounted
+        # whole.
+        if [[ -f "${resolved}" ]] && [[ -z "${_GIT_INCLUDE_SEEN["${path_val}"]:-}" ]]; then
             _GIT_INCLUDE_SEEN["${path_val}"]=1
             GIT_INCLUDE_PATHS+=("${resolved}")
             GIT_INCLUDE_VISIBLE+=("${visible}")
@@ -1287,6 +1289,44 @@ _check_bind_safe() {
     fi
 }
 
+# bind_persistent_dotdir ROOT [OLD_ROOT]
+#   Bind ROOT/<hash of the mounted working directory> at <that
+#   directory>/.opencode (the git root, or the working directory outside a
+#   repository): the project's OpenCode config lives on the host, so
+#   repository content cannot inject config or plugins.  A .opencode in a
+#   directory between it and the working directory, where OpenCode also looks,
+#   is hidden by an empty tmpfs.  ROOT must be a directory the sandbox never
+#   mounts: the sandbox writes <repo>/.opencode, and a symlink planted in place
+#   of a directory under ROOT would be followed by bwrap at the next launch.  A
+#   directory that is a symlink or not the user's own is not mounted; an empty
+#   tmpfs hides the repository's own .opencode instead.  A copy under
+#   OLD_ROOT, an earlier location the sandbox could write, is not used or
+#   moved; a note says where it is.
+bind_persistent_dotdir() {
+    local _root="$1" _old_root="${2:-}" _top="${_BIND_DIR}" _hash _dir _up
+    _up="${_PWD}"
+    while [[ "${_up}" == "${_top}/"* ]]; do
+        [[ ! -e "${_up}/.opencode" && ! -L "${_up}/.opencode" ]] ||
+            BWRAP_ARGS+=(--tmpfs "${_up}/.opencode")
+        _up="$(dirname -- "${_up}")"
+    done
+    _hash="$(printf '%s' "${_top}" | sha256sum)"
+    _hash="${_hash:0:16}"
+    _dir="${_root}/${_hash}"
+    if [[ -L "${_root}" || -L "${_dir}" ]] ||
+        { [[ -e "${_dir}" ]] && [[ ! -d "${_dir}" || ! -O "${_dir}" ]]; }; then
+        echo "Warning: '${_dir}' is not a plain directory of yours; <repo>/.opencode is empty and not kept." >&2
+        BWRAP_ARGS+=(--tmpfs "${_top}/.opencode")
+        return 0
+    fi
+    if [[ -n "${_old_root}" && ! -e "${_dir}" && -e "${_old_root}/${_hash}" ]]; then
+        echo "Note: <repo>/.opencode starts empty; an older copy, not used, is in '${_old_root}/${_hash}' (see bw-wrappers.md)." >&2
+    fi
+    # The host mkdir is skipped on --dry-run (no host-state changes).
+    [[ "${DRY_RUN}" -ne 0 ]] || mkdir -p -- "${_dir}"
+    BWRAP_ARGS+=(--bind "${_dir}" "${_top}/.opencode")
+}
+
 # _check_dir_safe PATH CONTEXT
 #   Convenience wrapper around _check_path_safe for directory paths that may
 #   or may not exist yet (e.g. tool-home dirs created later by ensure_host_dirs).
@@ -1493,7 +1533,7 @@ load_profile() {
     fi
     while IFS= read -r -d '' _f; do
         _fields+=("${_f}")
-    done < <("${_py}" "${_PROFILE_HELPER}" "${_file}" "${_name}")
+    done < <("${_py}" -I "${_PROFILE_HELPER}" "${_file}" "${_name}")
     # The helper prints "ok" last only on success; its error is already on stderr.
     [[ "${_fields[*]+x}" && "${_fields[-1]}" == "ok" ]] || exit 1
     for ((_i = 0; _i < ${#_fields[@]} - 1; _i += 2)); do
@@ -1505,8 +1545,22 @@ load_profile() {
             host_port) net_add_host_port "${_fields[_i + 1]}" ;;
         esac
     done
-    if [[ -n "${_dir}" ]] && ! cd -- "${_dir}" 2> /dev/null; then
+    [[ -n "${_dir}" ]] || return 0
+    # A directory reached through a symlink is refused: a sandbox that can
+    # write a parent of it could have replaced a component with a link, and
+    # the walk up to the git root would then bind wherever it points.
+    # (Runs while the arguments are parsed, before resolve_common_paths.)
+    local _logical _real _home
+    _logical="$(realpath -s -m -- "${_dir}")"
+    _home="$(readlink -f -- "${HOME}" 2> /dev/null || true)"
+    [[ -z "${_home}" || "${_logical}" != "${HOME}/"* ]] || _logical="${_home}/${_logical#"${HOME}/"}"
+    if ! cd -- "${_dir}" 2> /dev/null; then
         echo "Error: profile '${_name}': cannot change to '${_dir}'." >&2
+        exit 1
+    fi
+    _real="$(pwd -P)"
+    if [[ "${_real}" != "${_logical}" ]]; then
+        echo "Error: profile '${_name}': '${_dir}' is reached through a symlink (it resolves to '${_real}'); give the real path." >&2
         exit 1
     fi
 }
@@ -1905,7 +1959,7 @@ build_n2c_token_mounts() {
         N2C_TOKEN_FILES+=("${tfile}")
     done
 
-    # The sandbox environment is scrubbed (env -i), so tell consumers where the
+    # The sandbox environment is scrubbed (exec -c), so tell consumers where the
     # tokens are, as they would find them on the host.  The files are mounted
     # at their canonical paths, so give the canonical credentials directory.
     if [[ ${#found[@]} -gt 0 ]]; then
@@ -1966,8 +2020,7 @@ resolve_common_paths() {
     _HOME_CANON="$(readlink -f -- "${HOME}" 2> /dev/null || true)"
     [[ -n "${_HOME_CANON}" ]] || _HOME_CANON="${HOME}"
     # Physical working directory, so PWD in the sandbox agrees with the
-    # canonical working-directory bind (git rev-parse also returns physical
-    # paths).
+    # canonical working-directory bind (the git root walk starts from it).
     _PWD="$(pwd -P 2> /dev/null || true)"
     [[ -n "${_PWD}" ]] || _PWD="${PWD}"
     _USER="${USER:-$(bwrap_account_name)}"
@@ -2381,7 +2434,7 @@ build_etc_mounts() {
 # The sandbox gets its own network namespace from the first usable backend:
 # pasta (package passt), else slirp4netns (see "slirp4netns backend" below).
 #
-#   env -i ... pasta [PASTA_ARGS] -- bash <fd relay> -- bwrap [BWRAP_ARGS] -- tool
+#   exec -c bash <env loader> pasta [PASTA_ARGS] -- bash <fd relay> -- bwrap [BWRAP_ARGS] -- tool
 #
 # pasta creates a user and a network namespace (plus mount, UTS and IPC, and
 # a PID namespace unless --no-pidns), gives it one tap interface with the
@@ -2796,7 +2849,7 @@ _net_session_dir() {
 #             │    writes the end record and removes the session directory.
 #             │    Without Python: _net_log_supervisor, which copies pasta's
 #             │    lines as they are.
-#             └─ exec env -i ... pasta --debug ... 2>>FIFO
+#             └─ exec -c bash <env loader> pasta --debug ... 2>>FIFO
 #                  -- relay (prints a marker, reopens its stderr) -- bwrap ...
 #
 #   - pasta's stderr is the FIFO, opened by the launcher write-only, append.
@@ -3230,7 +3283,7 @@ _net_log_print_dry_run() {
 #             │    namespace, starts `setsid slirp4netns ... $$ tap0`, waits
 #             │    for it to be ready, adds the --publish forwards through its
 #             │    API socket, then releases the sandbox (--block-fd) and exits
-#             └─ exec env -i ... python -I -c <_NET_NS_IDENTITY>
+#             └─ exec -c bash <env loader> python -I -c <_NET_NS_IDENTITY>
 #                  [--dns 127.53.0.1 53 88 89] --
 #                  bash <fd relay> -- bwrap --unshare-user --uid U --gid G
 #                  --info-fd 90 --block-fd 91 --sync-fd 92 ... -- tool
@@ -4499,13 +4552,29 @@ build_home_tmpfs() {
 # Sets globals: _BIND_DIR, _GIT_ROOT
 build_workdir_mount() {
     _BIND_DIR="${_PWD}"
-    _GIT_ROOT="$(git -C "${_PWD}" rev-parse --show-toplevel 2> /dev/null || true)"
+    # The nearest directory at or above the working directory that holds a
+    # .git (directory or gitfile).  Not `git rev-parse --show-toplevel`: it
+    # follows core.worktree in .git/config, which the sandbox can write, and
+    # would let it choose the next launch's read-write mount.  The .git must
+    # be the user's own, not a symlink, in a directory the user owns: in a
+    # shared directory anyone could create one (git itself refuses another
+    # user's repository); the walk stops there.
+    _GIT_ROOT=""
+    local _up="${_PWD}"
+    while :; do
+        if [[ -e "${_up}/.git" || -L "${_up}/.git" ]]; then
+            [[ ! -L "${_up}/.git" && -O "${_up}/.git" && -O "${_up}" ]] && _GIT_ROOT="${_up}"
+            break
+        fi
+        [[ "${_up}" == "/" ]] && break
+        _up="$(dirname -- "${_up}")"
+    done
     if [[ -n "${_GIT_ROOT}" ]]; then
         _BIND_DIR="${_GIT_ROOT}"
     fi
 
-    # Canonicalize before the safety checks.  pwd -P and git rev-parse already
-    # return physical paths, but resolving once more guarantees a symlinked
+    # Canonicalize before the safety checks.  pwd -P already returns a
+    # physical path, but resolving once more guarantees a symlinked
     # working directory (e.g. a symlink into ~/.ssh) cannot reach
     # _check_path_safe in its logical form.
     local _bind_canon
@@ -5034,9 +5103,15 @@ build_pkg_cache_mounts() {
 }
 
 # ── npm config (read-only) + cache (read-write) ─────────────────
+# ~/.npmrc is a copy without comment lines, lines whose key holds auth,
+# token, passw, otp, user, key or cert, and lines with credentials in a URL:
+# registry settings work, credentials stay on the host.
 build_npm_mounts() {
     if [[ -f "${_HOME}/.npmrc" ]]; then
-        BWRAP_ARGS+=(--ro-bind "${_HOME}/.npmrc" "${_HOME}/.npmrc")
+        bwrap_fd_from_data ".npmrc without credentials" \
+            "$(grep -v -i -E -e '^[[:space:]]*[#;]' -e '^[^=]*(auth|token|passw|otp|user|key|cert)[^=]*=' \
+                -e '://[^/]*@' -- "${_HOME}/.npmrc" 2> /dev/null)"
+        BWRAP_ARGS+=(--ro-bind-data "${_BWRAP_FD}" "${_HOME}/.npmrc")
     fi
 
     if [[ -d "${NPM_CACHE_DIR}" ]]; then
@@ -5092,6 +5167,62 @@ _path_visible_from_host() {
     [[ ${_visible} -eq 1 ]]
 }
 
+# _in_authoring_root REAL
+#   True when REAL is one of the authoring directories of the launchers, or
+#   inside one.  The sandbox can write those anyway, so a link between them
+#   gives nothing away.
+_in_authoring_root() {
+    case "${1#"${_HOME_CANON}/"}" in
+        .agents/skills | .agents/skills/* | .agents/agents | .agents/agents/* | \
+            .claude/skills | .claude/skills/* | .claude/agents | .claude/agents/* | \
+            .claude/commands | .claude/commands/* | \
+            .config/opencode/skills | .config/opencode/skills/* | \
+            .config/opencode/agents | .config/opencode/agents/* | \
+            .config/opencode/commands | .config/opencode/commands/* | \
+            .config/opencode2/opencode/skills | .config/opencode2/opencode/skills/* | \
+            .config/opencode2/opencode/agents | .config/opencode2/opencode/agents/* | \
+            .config/opencode2/opencode/commands | .config/opencode2/opencode/commands/* | \
+            .codex/skills | .codex/skills/* | .codex/prompts | .codex/prompts/* | \
+            .copilot/skills | .copilot/skills/* | .copilot/agents | .copilot/agents/*)
+            [[ "$1" == "${_HOME_CANON}/"* ]]
+            ;;
+        *) return 1 ;;
+    esac
+}
+
+# _authoring_link_ok REAL [KIND]
+#   True when REAL, the resolved target of a symlink the sandbox may have
+#   made, may be mounted (read-only): nothing blocked in or above it, and
+#   either inside an authoring directory (_in_authoring_root) or under $HOME
+#   but not $HOME, with no component below $HOME that starts with a dot
+#   (~/.bashrc, ~/.local, ~/.config, .git) and no .git directly inside it.
+#   With KIND it must also be what that kind is: a skill a directory holding
+#   SKILL.md (or a helper directory whose name starts with "_", such as _lib,
+#   next to such a directory), anything else a .md file.  The site-managed
+#   /etc/opencode is accepted too.  Never a directory that contains the
+#   working-directory mount: bound later, it would cover that mount and its
+#   .opencode.
+_authoring_link_ok() {
+    local _real="$1" _kind="${2:-}"
+    ! _bwrap_bind_blocked "${_real}" || return 1
+    [[ -z "${_BIND_DIR}" || "${_BIND_DIR}" != "${_real}/"* ]] || return 1
+    case "${_kind}" in
+        "") ;;
+        skill)
+            [[ -d "${_real}" ]] || return 1
+            [[ -f "${_real}/SKILL.md" ]] ||
+                { [[ "${_real##*/}" == _* ]] && compgen -G "${_real%/*}/*/SKILL.md" > /dev/null; } ||
+                return 1
+            ;;
+        *) [[ -f "${_real}" && "${_real}" == *.md ]] || return 1 ;;
+    esac
+    [[ "${_real}" != /etc/opencode/* ]] || return 0
+    _in_authoring_root "${_real}" && return 0
+    [[ "${_real}" == "${_HOME_CANON}/"?* ]] || return 1
+    [[ "/${_real#"${_HOME_CANON}/"}" != */.* ]] || return 1
+    [[ ! -e "${_real}/.git" ]]
+}
+
 # _mount_authoring_dir DIR CREATE KIND [SRC]
 #   Mount DIR read-write.  CREATE=1 creates it on the host first (skipped
 #   under --dry-run, which must not mutate host state) so a first-time user
@@ -5107,9 +5238,10 @@ _path_visible_from_host() {
 #   entry that is a symlink (a common layout symlinks each skill in from a
 #   separate repository) would dangle, since that repository is not
 #   otherwise mounted, so each symlink's resolved target is also bound
-#   read-write at its own path.  Only that target is exposed, not the
-#   repository around it.  A target that resolves into a blocked location, or
-#   is a directory containing one, is skipped with a warning.  With a
+#   READ-ONLY at its own path.  Only that target is exposed, not the
+#   repository around it.  The sandbox writes these directories, so a link
+#   may be the agent's own: a target is mounted only if _authoring_link_ok
+#   accepts it, otherwise it is skipped with a warning.  With a
 #   distinct SRC a RELATIVE symlink would resolve against DIR inside the
 #   sandbox rather than against SRC, so it is skipped with a warning.
 #
@@ -5145,12 +5277,49 @@ _mount_authoring_dir() {
     if [[ "${_src}" == "${_dir}" ]]; then
         _path_visible_from_host "${_dir}" && return 0
     fi
+    # A directory reached through a symlink: the link may run through a tree
+    # a sandbox writes, so its target gets the same rule as a link inside it
+    # and is mounted read-only.
+    local _expect _bind=--bind
+    _expect="$(realpath -s -m -- "${_src}")"
+    [[ "${_expect}" != "${_HOME}/"* ]] || _expect="${_HOME_CANON}/${_expect#"${_HOME}/"}"
+    if [[ "${_canon}" != "${_expect}" ]] && ! _in_authoring_root "${_canon}"; then
+        if ! _authoring_link_ok "${_canon}"; then
+            echo "Warning: ${_kind} directory '${_src}' resolves to '${_canon}', outside the home, into a dot directory or a git repository root, or into a blocked location; not mounted." >&2
+            return 0
+        fi
+        _bind=--ro-bind
+    fi
 
-    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 ]]; then
+    # Created only at its own path, never at the end of a symlink.
+    if [[ "${_create}" -eq 1 && "${DRY_RUN}" -eq 0 && "${_canon}" == "${_expect}" ]]; then
         mkdir -p -- "${_canon}"
     fi
 
+    if [[ ! -d "${_canon}" && "${_canon}" != "${_expect}" ]]; then
+        echo "Warning: ${_kind} directory '${_src}' is a link to '${_canon}', which does not exist; not mounted." >&2
+        return 0
+    fi
+
     _emit_home_intermediate_dirs "${_dir}" inclusive
+
+    # Reached through a symlink: only the entries that pass the link rule,
+    # each read-only, never the whole directory.
+    if [[ "${_bind}" == --ro-bind ]]; then
+        [[ -d "${_canon}" ]] || return 0
+        for _entry in "${_canon}"/* "${_canon}"/.[!.]* "${_canon}"/..?*; do
+            [[ -e "${_entry}" ]] || continue
+            _real="$(readlink -f -- "${_entry}" 2> /dev/null || true)"
+            if [[ -z "${_real}" ]] || ! _authoring_link_ok "${_real}" "${_kind}"; then
+                [[ ! -L "${_entry}" ]] ||
+                    echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
+                continue
+            fi
+            BWRAP_ARGS+=(--ro-bind "${_real}" "${_dir}/${_entry##*/}")
+        done
+        _MOUNTED_PREFIXES["${_dir}"]=1
+        return 0
+    fi
 
     if [[ "${_src}" == "${_dir}" && "${_canon}" != "${_dir}" ]]; then
         [[ -d "${_canon}" ]] || return 0
@@ -5158,6 +5327,14 @@ _mount_authoring_dir() {
             [[ -e "${_entry}" ]] || continue
             _real="$(readlink -f -- "${_entry}" 2> /dev/null || true)"
             [[ -n "${_real}" ]] || continue
+            if [[ -L "${_entry}" ]]; then
+                if ! _authoring_link_ok "${_real}" "${_kind}"; then
+                    echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
+                    continue
+                fi
+                BWRAP_ARGS+=(--ro-bind "${_real}" "${_entry}")
+                continue
+            fi
             if _bwrap_bind_blocked "${_real}"; then
                 echo "Warning: ${_kind} '${_entry}' resolves into or contains a blocked location (${_real}); not mounted." >&2
                 continue
@@ -5184,12 +5361,12 @@ _mount_authoring_dir() {
             fi
         fi
         _path_visible_from_host "${_real}" && continue
-        if _bwrap_bind_blocked "${_real}"; then
-            echo "Warning: ${_kind} '${_entry}' resolves into or contains a blocked location (${_real}); not mounted." >&2
+        if ! _authoring_link_ok "${_real}" "${_kind}"; then
+            echo "Warning: ${_kind} '${_entry}' resolves to '${_real}', which is not a ${_kind} under the home outside dot directories and git repository roots, or is blocked; not mounted." >&2
             continue
         fi
         _emit_home_intermediate_dirs "${_real}"
-        BWRAP_ARGS+=(--bind "${_real}" "${_real}")
+        BWRAP_ARGS+=(--ro-bind "${_real}" "${_real}")
         _MOUNTED_PREFIXES["${_real}"]=1
     done
 }
@@ -5357,7 +5534,7 @@ opentui_altscreen_prepare() {
 
 # ── Environment variables ────────────────────────────────────────
 # The sandbox environment is exactly bwrap's environment, which
-# launch_sandbox builds from scratch with `env -i` (a few base variables plus
+# launch_sandbox builds from scratch with `exec -c` (a few base variables plus
 # SANDBOX_ENV), so no host variable reaches it unless passed through here.
 # bwrap runs WITHOUT --clearenv so that environment is handed to the sandbox;
 # the --setenv entries below are applied on top of it and take precedence.
@@ -6021,8 +6198,24 @@ bwrap_fd_from_data() {
     _BWRAP_FD_LABEL["${_BWRAP_FD}"]="${_label}"
 }
 
+# The environment loader, run by launch_sandbox as
+#   exec -c bash --norc -c "${_BWRAP_ENV_LOADER}" env-loader FD COMMAND ARGS...
+# exports each NUL-terminated NAME=VALUE read from FD, closes FD and execs
+# COMMAND, so the values never appear on a command line.
+# shellcheck disable=SC2016  # expanded by the loader, not here
+_BWRAP_ENV_LOADER='
+_fd="$1"
+shift
+while IFS= read -r -d "" -u "${_fd}" _kv; do
+    export "${_kv}"
+done
+exec {_fd}<&-
+unset _fd _kv
+exec "$@"
+'
+
 # The relay, run as
-#   bash -c "${_BWRAP_FD_RELAY_SHIM}" bwrap-fd-relay ENTRY... -- COMMAND ARGS...
+#   bash --norc -c "${_BWRAP_FD_RELAY_SHIM}" bwrap-fd-relay ENTRY... -- COMMAND ARGS...
 # with each ENTRY either `N file PATH` or `N data`.  N is checked to be a
 # number before it reaches eval; PATH and the data are only expanded there,
 # never pasted into the evaluated text.  bash exports SHLVL to the command it
@@ -6286,22 +6479,22 @@ pin_pixi_home_read_only() {
 print_dry_run() {
     verify_n2c_state_not_exposed
     _net_require_configured
-    local _BWRAP_BIN _ENV_BIN _BASH_BIN
+    local _BWRAP_BIN _BASH_BIN
     _BWRAP_BIN="$(resolve_bwrap_bin)"
-    _ENV_BIN="$(resolve_env_bin)"
     _BASH_BIN="$(resolve_bash_bin)"
 
     # Mirror the exact invocation used by launch_sandbox:
-    #   exec <env_bin> -i <base vars> <SANDBOX_ENV> <relay data>
+    #   exec -c <bash_bin> --norc -c <loader> env-loader <fd>, which exports
+    #     <base vars> <SANDBOX_ENV> <relay data>, read from <fd>
     #     [<pasta_bin> <PASTA_ARGS> --]      (pasta backend only)
     #     [<python> -I -c <_NET_NS_IDENTITY>]          (slirp4netns only)
-    #     <bash_bin> -c <relay> bwrap-fd-relay <relay entries> --
+    #     <bash_bin> --norc -c <relay> bwrap-fd-relay <relay entries> --
     #     <bwrap_bin> <BWRAP_ARGS> -- <_TOOL_CMD> <TOOL_ARGS>
     # Values of secret-looking variables (_is_secret_env_name) are printed as
     # REDACTED, on the env line and in --setenv; only the printed text changes.
     # The relay script and its data are shown as placeholders, the data in
     # full after the command.
-    printf "exec %s -i \\\\\n" "${_ENV_BIN}"
+    printf "exec -c %s --norc -c '<env loader: exports the variables below, read from a pipe>' env-loader FD \\\\\n" "${_BASH_BIN}"
     printf "  HOME=%q \\\\\n"    "${_HOME}"
     printf "  USER=%q \\\\\n"    "${_USER}"
     printf "  LOGNAME=%q \\\\\n" "${_USER}"
@@ -6343,7 +6536,7 @@ print_dry_run() {
         fi
         printf "    -- \\\\\n"
     fi
-    printf "  %s -c '<_BWRAP_FD_RELAY_SHIM from bwrap_sandbox_lib.sh>' bwrap-fd-relay \\\\\n" "${_BASH_BIN}"
+    printf "  %s --norc -c '<_BWRAP_FD_RELAY_SHIM from bwrap_sandbox_lib.sh>' bwrap-fd-relay \\\\\n" "${_BASH_BIN}"
     local _r=0
     while [[ ${_r} -lt ${#_BWRAP_FD_RELAY[@]} ]]; do
         if [[ "${_BWRAP_FD_RELAY[$((_r + 1))]}" == file ]]; then
@@ -6400,15 +6593,12 @@ print_dry_run() {
 # Launch bwrap itself with a scrubbed environment so /proc/1/environ
 # does not leak host variables (SSH_AUTH_SOCK, DBUS_SESSION_BUS_ADDRESS, etc.).
 #
-# Forwarded values (SANDBOX_ENV, which includes API keys and tokens) travel in
-# bwrap's environment, not on its command line: /proc/<pid>/cmdline of the
-# long-running bwrap process is readable by every local user (`ps`), while
-# /proc/<pid>/environ is readable only by its owner.  They are on `env`'s own
-# command line only for the instant before it execs bwrap.
-#
-# `env` is resolved via resolve_env_bin (prefers /usr/bin/env) rather than
-# via PATH lookup at exec time — this prevents a user shell script named
-# "env" earlier on PATH from hijacking the launch.  See resolve_env_bin.
+# Forwarded values (SANDBOX_ENV, which includes API keys, tokens and the
+# server password) travel only in environments, never on a command line:
+# /proc/<pid>/cmdline is readable by every local user (`ps`), while
+# /proc/<pid>/environ is readable only by its owner.  `exec -c` starts
+# _BWRAP_ENV_LOADER with an empty environment; the loader reads the NAME=VALUE
+# pairs, NUL-separated, from a pipe, exports them and execs the rest.
 #
 # pasta starts the descriptor relay in the sandbox's network namespace (see
 # "Network isolation"; on the host network the relay is exec'd directly); the
@@ -6457,15 +6647,13 @@ launch_sandbox() {
     if [[ "${OPENTUI_ALTSCREEN}" -eq 1 ]]; then
         printf '\033[?1049h'
     fi
-    exec "${_ENV_BIN}" -i \
-        HOME="${_HOME}" \
-        USER="${_USER}" \
-        LOGNAME="${_USER}" \
-        PATH="/usr/bin:/bin" \
-        ${SANDBOX_ENV[@]+"${SANDBOX_ENV[@]}"} \
-        ${_data_env[@]+"${_data_env[@]}"} \
+    local _envfd
+    exec {_envfd}< <(printf '%s\0' "HOME=${_HOME}" "USER=${_USER}" "LOGNAME=${_USER}" \
+        "PATH=/usr/bin:/bin" ${SANDBOX_ENV[@]+"${SANDBOX_ENV[@]}"} \
+        ${_data_env[@]+"${_data_env[@]}"})
+    exec -c "${_BASH_BIN}" --norc -c "${_BWRAP_ENV_LOADER}" env-loader "${_envfd}" \
         ${_net_prefix[@]+"${_net_prefix[@]}"} \
-        "${_BASH_BIN}" -c "${_BWRAP_FD_RELAY_SHIM}" bwrap-fd-relay \
+        "${_BASH_BIN}" --norc -c "${_BWRAP_FD_RELAY_SHIM}" bwrap-fd-relay \
         ${_BWRAP_FD_RELAY[@]+"${_BWRAP_FD_RELAY[@]}"} -- \
         "${_BWRAP_BIN}" "${BWRAP_ARGS[@]}" -- "${_TOOL_CMD[@]}" ${TOOL_ARGS[@]+"${TOOL_ARGS[@]}"}
 }
