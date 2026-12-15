@@ -106,10 +106,13 @@
 #                   private namespaces); not with the options above.
 #   --net-backend pasta|slirp4netns
 #                   Use only this backend for the private namespace.
+#   --net-allow-all Lift the outbound port filter (by default only DNS, TCP
+#                   80, 443 and 636 and UDP 443 get out).
 #
 # Network: the sandbox has its own network namespace from pasta (package
 # passt), or else slirp4netns (--host-port needs pasta).
-# Outbound connections work; services on the host's loopback are unreachable
+# Outbound connections reach DNS, TCP 80, 443 and 636 and UDP 443 only
+# (--net-allow-all lifts that); services on the host's loopback are unreachable
 # and the sandbox's listeners are invisible to the host, except for the ports
 # opened with --publish and --host-port.  Without a usable private namespace
 # the launch stops (exit 3) unless --share-net is given.  Every session (with
@@ -223,6 +226,10 @@ parse_wrapper_args() {
                 ;;
             --share-net)
                 net_set_share
+                shift
+                ;;
+            --net-allow-all)
+                net_set_allow_all
                 shift
                 ;;
             --net-backend)
