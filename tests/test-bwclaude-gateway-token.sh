@@ -48,7 +48,7 @@ readonly HOST=gateway.example.org
 # set by the caller, as build_n2c_token_mounts would.  Run it in a subshell:
 # build_claude_env can exit.
 env_body() {
-    unset AIFAPIM_HOST AIFAPIM_API_KEY ANTHROPIC_FOUNDRY_API_KEY \
+    unset AIFAPIM_HOST AIFAPIM_API_KEY ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_DEFAULT_HAIKU_MODEL \
         ANTHROPIC_FOUNDRY_BASE_URL CLAUDE_CODE_USE_FOUNDRY
     local _kv
     for _kv in "$@"; do export "${_kv?}"; done
