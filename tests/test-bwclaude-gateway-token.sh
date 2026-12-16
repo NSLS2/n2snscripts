@@ -48,7 +48,7 @@ readonly HOST=gateway.example.org
 # set by the caller, as build_n2c_token_mounts would.  Run it in a subshell:
 # build_claude_env can exit.
 env_body() {
-    unset AIFAPIM_HOST AIFAPIM_API_KEY ANTHROPIC_FOUNDRY_API_KEY \
+    unset AIFAPIM_HOST AIFAPIM_API_KEY ANTHROPIC_FOUNDRY_API_KEY ANTHROPIC_DEFAULT_HAIKU_MODEL \
         ANTHROPIC_FOUNDRY_BASE_URL CLAUDE_CODE_USE_FOUNDRY
     local _kv
     for _kv in "$@"; do export "${_kv?}"; done
@@ -83,6 +83,7 @@ check 'token: Foundry mode is switched off' contains "${OUT}" '--unsetenv CLAUDE
 check 'token: Foundry mode is not switched on' lacks "${OUT}" 'CLAUDE_CODE_USE_FOUNDRY 1'
 check 'token: no key needed' contains "${OUT}" 'exit=0'
 check 'token: no Foundry variables' lacks "${OUT}" 'ANTHROPIC_FOUNDRY'
+check 'token: haiku is claude-haiku-5-5' contains "${OUT}" '--setenv ANTHROPIC_DEFAULT_HAIKU_MODEL claude-haiku-5-5'
 
 OUT="$(run_env AIFAPIM_HOST=aigw-dev.nsls2.bnl.gov)"
 check 'token: AIFAPIM_HOST picks the gateway' \
@@ -242,6 +243,10 @@ check 'key: Foundry base URL from AIFAPIM_HOST' \
 check 'key: the key goes through the environment' contains "${OUT}" "ENV ANTHROPIC_FOUNDRY_API_KEY=${KEY}"
 check 'key: the key is not on the bwrap command line' lacks "$(grep '^BWRAP' <<< "${OUT}")" "${KEY}"
 check 'key: no --settings' lacks "${OUT}" '--settings'
+check 'key: haiku is claude-haiku-5-5' contains "${OUT}" '--setenv ANTHROPIC_DEFAULT_HAIKU_MODEL claude-haiku-5-5'
+
+OUT="$(run_env AIFAPIM_API_KEY="${KEY}" AIFAPIM_HOST=aigw.nsls2.bnl.gov ANTHROPIC_DEFAULT_HAIKU_MODEL=my-haiku)"
+check 'key: a haiku model set on the host is kept' contains "${OUT}" '--setenv ANTHROPIC_DEFAULT_HAIKU_MODEL my-haiku'
 
 OUT="$(run_env)"
 check 'no key and no token: stops' contains "${OUT}" 'exit=1'
