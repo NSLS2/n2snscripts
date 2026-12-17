@@ -223,6 +223,13 @@ after stopping the server.
   can read the agent's `/proc` entry. It is new for every session, and the
   server answers on the loopback address only. Any local user can connect to
   that address and needs the password.
+- **A local user can take the port first.** Any user can listen on
+  `127.H1.H2.1:24709` before the agent does. The agent's server then cannot
+  start and `bla` stops with "port 24709 is in use", but the helper, which
+  only knows the password it made, would present it to whatever answers. That
+  program could keep the password and show a page of its own. On a workstation
+  that more than one person uses, treat a window that opens alongside that
+  message as a sign of this.
 - **The link is on Chrome's command line** for a moment, readable with `ps`.
   It works once and expires after 5 minutes.
 
