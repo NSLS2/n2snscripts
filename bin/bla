@@ -4,6 +4,7 @@
 #
 #     bla            # the default agent
 #     bla opencode2  # a named one
+#     bla --gui      # opencode2 as a web UI in a Chrome app window
 #
 # This launcher, not the caller, decides what the agent can reach: only the
 # agent name is taken from the command line, from a fixed list, and no option
@@ -101,9 +102,49 @@ readonly AGENT_SUBDIR=agent
 # see the ansible compliance role's compliance_agent_acls_fstypes.
 readonly ACL_FSTYPES="xfs ext4 ext3 btrfs"
 
+# --gui: the agent serves the OpenCode web UI on one fixed port of its own
+# publish address, and Chrome runs as the caller, because the agent account has
+# no access to the caller's X display. A workstation runs one such session.
+readonly GUI_PORT=24709
+readonly GUI_BROWSER=/usr/bin/google-chrome
+readonly GUI_PROFILE=.config/bla/chrome
+
 die() {
     echo "${PROGRAM_NAME}: $*" >&2
     exit 1
+}
+
+# publish_prefix UID
+#   The first two address bytes bwopencode2 publishes a user's ports on, from
+#   net_publish_prefix in lib/bwrap_sandbox_lib.sh. The same arithmetic, kept
+#   in step by tests/test-bla-gui.sh.
+publish_prefix() {
+    local hex v
+
+    hex="$(printf '%s' "$1" | sha256sum)"
+    v=$((16#${hex:0:4}))
+    printf '127.%s.%s' "$((1 + (v >> 8) % 254))" "$((v & 255))"
+}
+
+# open_gui_when_ready PASSWORD
+#   Wait for the agent's web UI to accept PASSWORD, then open Chrome as an app
+#   window on a one-time sign-in link. Gives up after a minute. The password
+#   goes to curl on stdin, not a command line, which another user could read.
+#   Run it in the background, as the caller: it replaces itself with Chrome.
+open_gui_when_ready() {
+    local url code=""
+    url="http://$(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1:${GUI_PORT}"
+    for _ in {1..60}; do
+        code="$(printf 'user = "opencode:%s"\n' "$1" |
+            curl -s --noproxy '*' --connect-timeout 1 --max-time 5 -K - -X POST "${url}/api/pair" |
+            sed -n 's/.*"code":"\([A-Za-z0-9_-]*\)".*/\1/p')" || true
+        [[ -z "${code}" ]] || break
+        sleep 1
+    done
+    [[ -n "${code}" ]] || exit 0
+    mkdir -p "${HOME}/${GUI_PROFILE}"
+    exec setsid "${GUI_BROWSER}" --user-data-dir="${HOME}/${GUI_PROFILE}" \
+        --no-first-run --no-default-browser-check "--app=${url}/auth/connect/${code}"
 }
 
 # ensure_agent_dir HOME
@@ -359,7 +400,7 @@ session_home() {
 
 usage() {
     cat << EOF
-Usage: ${PROGRAM_NAME} [-c | --continue] [agent]
+Usage: ${PROGRAM_NAME} [-c | --continue] [-g | --gui] [agent]
 
 Start a beamline coding agent in its sandbox. It may write only in your agent
 directory, and reaches the AI gateway and the read-only NSLS-II APIs with the
@@ -370,19 +411,23 @@ Agents (${DEFAULT_AGENT} when none is named):
 $(printf '  %s\n' "${!AGENT_WRAPPERS[@]}" | sort)
 
 -c, --continue  Open the last conversation instead of a new one.
+-g, --gui       Run opencode2 as a web UI and open it in a Chrome app window on
+                this desktop. Its history is separate from the terminal's.
 
 No other options are accepted.
 EOF
 }
 
 main() {
-    # The one option bla knows, taken out wherever it is. It is turned into the
-    # agent's own fixed --continue here; nothing the caller types is passed on.
+    # The options bla knows, taken out wherever they are. --continue is turned
+    # into the agent's own fixed --continue here; nothing the caller types is
+    # passed on.
     local -a args=() tool_args=()
-    local arg
+    local arg gui=0 gui_pw="" ui=""
     for arg in "$@"; do
         case "${arg}" in
             -c | --continue) tool_args=(--continue) ;;
+            -g | --gui) gui=1 ;;
             *) args+=("${arg}") ;;
         esac
     done
@@ -406,16 +451,33 @@ main() {
     [[ -n "${wrapper}" ]] ||
         die "unknown agent '${agent}'. Known agents: $(echo "${!AGENT_WRAPPERS[@]}" | tr ' ' '\n' | sort | tr '\n' ' ')"
     [[ $# -le 1 ]] || die "no options are accepted after the agent name (got: ${*:2})"
+    if ((gui)); then
+        [[ "${agent}" == opencode2 ]] || die "--gui works with opencode2 only"
+        ((${#tool_args[@]} == 0)) || die "--gui cannot be combined with --continue: the web UI lists earlier conversations"
+    fi
 
     # Still the caller here, normally the beamline operator account. Set up the
     # agent directory now, while we are the account that owns the home, because
     # the agent account cannot create it there. Then re-run as the agent.
     if [[ "$(id -un)" != "${AGENT_ACCOUNT}" ]]; then
         [[ "$(id -un)" != root ]] || die "refusing to run for root"
+        [[ "${gui}" -eq 0 || -n "${DISPLAY:-}" ]] || die "--gui needs a desktop session: DISPLAY is not set"
         ensure_agent_dir "${HOME}" "$(id -un)"
         check_profile_collection "${HOME}"
         share_profile_collection "${HOME}" "$(id -un)"
+        if ((gui)); then
+            # The password goes to the agent side on stdin: sudo drops the
+            # environment, and a command line is visible to other users.
+            gui_pw="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            open_gui_when_ready "${gui_pw}" > /dev/null 2>&1 < /dev/null &
+            exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --gui "${agent}" <<< "${gui_pw}"
+        fi
         exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" ${tool_args[@]+"${tool_args[@]}"} "${agent}"
+    fi
+
+    if ((gui)); then
+        IFS= read -r gui_pw || die "no password on stdin: --gui is started by ${PROGRAM_NAME} itself"
+        ui=" ui=web"
     fi
 
     # The bw* launchers run this too; running it before the audit line keeps a
@@ -467,7 +529,7 @@ main() {
 
     # Audit before anything runs: no log line, no agent.
     logger -t "${PROGRAM_NAME}" -p auth.notice \
-        "agent start: user=${user} host=$(uname -n) agent=${agent} dir=${agent_dir}"
+        "agent start: user=${user} host=$(uname -n) agent=${agent} dir=${agent_dir}${ui}"
 
     # The tokens come from the root minter, not an n2c-token session this
     # account does not have.
@@ -508,6 +570,11 @@ main() {
     say_how_to_publish "${profile}" "${agent_dir}"
     if [[ -n "${profile}" ]]; then
         say_push_token_state "${GITHUB_PUSH_TOKEN}"
+    fi
+
+    if ((gui)); then
+        export BWOPENCODE2_SERVE_PASSWORD="${gui_pw}" BWOPENCODE2_SERVE_PORTS="${GUI_PORT}-${GUI_PORT}"
+        mounts+=(--serve-headless --serve-port "${GUI_PORT}")
     fi
 
     exec "${SCRIPT_DIR}/${wrapper}" "${mounts[@]}" ${tool_args[@]+"${tool_args[@]}"}

@@ -7,18 +7,19 @@ do not run the `bw*` wrappers as that account themselves. The command is `bla`:
 bla                # the default agent, opencode
 bla opencode2      # a named one
 bla --continue     # open the last conversation instead of a new one (-c)
+bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
 ```
 
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
 account.
 
 beamline-agent, not the caller, decides what the agent can reach. Only the
-agent name is taken from the command line, from a fixed list, and the one
-option is `-c` or `--continue`. It is not passed through: `bla` recognises
-exactly that word and gives the agent its own fixed `--continue`, so a caller
-cannot widen the sandbox with `--exec`, `--rw-path`, `--ro-path` or
-`--n2c-token`. The `sudo` rule names the command with no arguments, which
-allows any, so the option needs no change to it.
+agent name is taken from the command line, from a fixed list, and the options
+are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
+`bla` recognises exactly those words and gives the agent its own fixed
+arguments, so a caller cannot widen the sandbox with `--exec`, `--rw-path`,
+`--ro-path` or `--n2c-token`. The `sudo` rule names the command with no
+arguments, which allows any, so the options need no change to it.
 
 ## Agents
 
@@ -173,6 +174,58 @@ adds them is only read by a login shell.
 
 Both the key and the tokens come from the `n2c_agent` role in NSLS2/ansible.
 
+## Web UI
+
+`bla --gui` (or `-g`) runs `opencode2` as the OpenCode web UI and opens it in
+a Chrome app window on the caller's desktop. For workstations only, where the
+caller has an X display and `/usr/bin/google-chrome` is installed (RHEL 8 and
+9).
+
+The browser has to run as the caller, who owns the X display, while the agent
+stays the agent account, which cannot reach it. Opening the display to the
+agent account (`xhost`) would hand its processes, for every caller on the
+host, the screen and the keyboard of the operator's session, so it is not
+done. The agent therefore serves the web UI and the caller's side connects:
+
+1. As the caller, `bla` makes a random password, starts a background helper
+   and runs the agent side through `sudo`, with the password on stdin (`sudo`
+   drops the environment, and a command line is visible to other users).
+2. As the agent account, `bla` reads the password and starts
+   `bwopencode2 --serve-headless --serve-port 24709` with it. That is the
+   same sandbox, mounts and tokens as the terminal agent. See
+   [bw-wrappers.md](bw-wrappers.md), `--serve-headless`.
+3. The helper asks the server for a one-time sign-in link once a second, for
+   up to a minute, then starts
+   `/usr/bin/google-chrome --app=http://127.H1.H2.1:24709/auth/connect/CODE`
+   detached. The password reaches `curl` on stdin.
+
+The terminal stays attached to the server: it shows its output, and Ctrl-C
+stops it. Closing the window does not; run `bla --gui` again for a new one
+after stopping the server.
+
+- **One port.** `24709`, on the agent account's own publish address
+  `127.H1.H2.1`, which is a function of its uid (the same arithmetic as
+  `net_publish_prefix` in `lib/bwrap_sandbox_lib.sh`; `tests/test-bla-gui.sh`
+  checks that they agree). A second `bla --gui` on the same workstation
+  fails with "port 24709 is in use" while the first runs, and its helper
+  gives up. Terminal sessions are not affected.
+- **A Chrome profile of its own,** `~/.config/bla/chrome` of the caller, so it
+  never attaches to a Chrome the operator has open or shares its cookies.
+- **Separate history.** The web UI has its own database,
+  `~/.local/share/opencode2/opencode-web` in the session home, apart from the
+  terminal's. `--gui` cannot be combined with `--continue`: the web UI lists
+  earlier conversations itself. Sign-ins saved with `/connect` are separate
+  too.
+- **`opencode2` only,** because only `bwopencode2` has `--serve-headless`. It
+  needs `DISPLAY`.
+- **The password is in the sandbox's environment** (as `OPENCODE_PASSWORD`,
+  see `--serve-headless`), so the agent can read it, and so can anyone who
+  can read the agent's `/proc` entry. It is new for every session, and the
+  server answers on the loopback address only. Any local user can connect to
+  that address and needs the password.
+- **The link is on Chrome's command line** for a moment, readable with `ps`.
+  It works once and expires after 5 minutes.
+
 ## Terminal
 
 The `bwopencode*` wrappers keep the TUI's terminal capability queries off the
@@ -191,8 +244,8 @@ bla: agent start: user=<caller> host=<host> agent=<name> dir=<dir>
 ```
 
 to syslog at `auth.notice`, so an action is traceable to a person even though
-the agent runs as a shared account. If the log line cannot be written the run
-stops: no log line, no agent.
+the agent runs as a shared account. `--gui` adds `ui=web` after `dir`. If the
+log line cannot be written the run stops: no log line, no agent.
 
 `SUDO_USER` names the caller, so the launcher refuses to run without it, and
 refuses when the caller is root.
