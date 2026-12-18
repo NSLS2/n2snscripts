@@ -126,8 +126,9 @@ Common wrapper options:
 `bwclaude` also supports `--debug`. `bwopencode2` has no `--init-auth` (sign-in
 persists in its data directory), always runs OpenCode 2 with `--standalone`
 (`--exec` bypasses that guard by design), passes only an allowlist of
-`OPENCODE_*` environment variables, does not mount `service.json`, and never mounts
-the git `credentials` file; see [docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for
+`OPENCODE_*` environment variables, does not mount `service.json`, never mounts
+the git `credentials` file, and takes `--instructions FILE` to add a root-owned file to
+OpenCode's instructions (for n2snassistant); see [docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for
 the authoritative option list.
 
 `bwopencode2` also guards the OpenCode 2 database, which is on NFS: it refuses
