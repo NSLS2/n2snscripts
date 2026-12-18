@@ -316,6 +316,9 @@ check 'without the sandbox file, OpenCode loads the instructions file alone' con
 echo '# More' > "${T}/more.md"
 run -- --no-sandbox-context --instructions "${T}/assistant.md" --instructions "${T}/more.md"
 check '--instructions may be repeated, each file loaded in order' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\,\\\"${T}/more.md\\\"\\]"
+run -- --instructions "${T}/work"
+check '--instructions with a directory is refused' rc_is 1
+check '... saying why' contains "${ERR}" 'is not a regular file'
 run -- --instructions "${T}/missing.md"
 check '--instructions with a file that does not exist is refused' rc_is 1
 check '... and says which' contains "${ERR}" "${T}/missing.md"
