@@ -305,7 +305,8 @@ fi
 
 # ── --instructions: more instructions for OpenCode ──────────────────────
 
-echo '# Assistant' > "${T}/assistant.md"
+# Modes are set, not left to the umask: a group-writable file is refused.
+echo '# Assistant' > "${T}/assistant.md" && chmod 644 "${T}/assistant.md"
 config_content() { grep -o 'OPENCODE_CONFIG_CONTENT=[^ ]*' <<< "${OUT}"; }
 run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless --instructions "${T}/assistant.md"
 check '--instructions is accepted with --serve-headless' rc_is 0
@@ -313,7 +314,7 @@ check '... the file is mounted read-only at its own path' contains "${OUT}" "--r
 check '... and OpenCode loads it after the sandbox file' contains "$(config_content)" "AGENTS.md\\\"\\,\\\"${T}/assistant.md\\\""
 run -- --no-sandbox-context --instructions "${T}/assistant.md"
 check 'without the sandbox file, OpenCode loads the instructions file alone' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\]"
-echo '# More' > "${T}/more.md"
+echo '# More' > "${T}/more.md" && chmod 644 "${T}/more.md"
 run -- --no-sandbox-context --instructions "${T}/assistant.md" --instructions "${T}/more.md"
 check '--instructions may be repeated, each file loaded in order' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\,\\\"${T}/more.md\\\"\\]"
 ln -sf "${T}/more.md" "${T}/more-link.md"
