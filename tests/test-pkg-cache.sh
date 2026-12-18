@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests for the package cache that the launchers mount on local disk and point
-# pixi, uv and pip at (BW_PKG_CACHE_DIR, resolve_pkg_cache_paths and
+# pixi, uv, pip and ruff at (BW_PKG_CACHE_DIR, resolve_pkg_cache_paths and
 # build_pkg_cache_mounts), and for the --dry-run output that shows it.
 #
 # Sources the library for the functions, and dry-runs bwopencode2 through its
@@ -126,11 +126,12 @@ build_pkg_cache_mounts
 GEN="${PKG_CACHE_DIR}"
 check 'the base is created with mode 0700' equals "$(mode_of "${T}/cache")" 700
 check 'the generation is created with mode 0700' equals "$(mode_of "${GEN}")" 700
-check 'the pixi, uv and pip directories are created' all_dirs "${GEN}/pixi" "${GEN}/uv" "${GEN}/pip"
+check 'the pixi, uv, pip and ruff directories are created' all_dirs "${GEN}/pixi" "${GEN}/uv" "${GEN}/pip" "${GEN}/ruff"
 check 'the generation is bound read-write at its own path' bound "${GEN}"
 check 'PIXI_CACHE_DIR points into it' env_has "PIXI_CACHE_DIR=${GEN}/pixi"
 check 'UV_CACHE_DIR points into it' env_has "UV_CACHE_DIR=${GEN}/uv"
 check 'PIP_CACHE_DIR points into it' env_has "PIP_CACHE_DIR=${GEN}/pip"
+check 'RUFF_CACHE_DIR points into it' env_has "RUFF_CACHE_DIR=${GEN}/ruff"
 check 'only the generation is bound, not the base' equals "${#BWRAP_ARGS[@]}" 3
 touch "${GEN}/pixi/kept"
 fresh
@@ -142,9 +143,11 @@ check 'and does not empty it' [ -e "${GEN}/pixi/kept" ]
 # the host's own cache settings are not used: the sandbox gets its own
 fresh
 resolve_pkg_cache_paths
-PIXI_CACHE_DIR=/tmp/pixi-cache-host UV_CACHE_DIR=/tmp/uv-host PIP_CACHE_DIR=/tmp/pip-host build_pkg_cache_mounts
+PIXI_CACHE_DIR=/tmp/pixi-cache-host UV_CACHE_DIR=/tmp/uv-host PIP_CACHE_DIR=/tmp/pip-host \
+    RUFF_CACHE_DIR=/tmp/ruff-host build_pkg_cache_mounts
 check "the host's PIXI_CACHE_DIR is not passed on" env_has "PIXI_CACHE_DIR=${GEN}/pixi"
 check "the host's UV_CACHE_DIR is not passed on" env_has "UV_CACHE_DIR=${GEN}/uv"
+check "the host's RUFF_CACHE_DIR is not passed on" env_has "RUFF_CACHE_DIR=${GEN}/ruff"
 
 # ── a dry run changes nothing on the host ────────────────────────────────
 mkdir -m 0700 "${T}/dry"
@@ -309,7 +312,7 @@ errexit_run() { # errexit_run DIR: build under set -e; sets EOUT and ERC
     ERC=$?
 }
 errexit_run "${T}/errexit-good"
-check 'a usable cache goes on under set -e' equals "${EOUT}" "CONTINUED binds=3 env=3"
+check 'a usable cache goes on under set -e' equals "${EOUT}" "CONTINUED binds=3 env=4"
 errexit_run "${T}/blocked"
 check 'a refused generation stops a launch that runs under set -e, with the error' \
     contains "${EOUT}" "Error: the package cache cannot be used"
@@ -326,7 +329,7 @@ run() { # run [env VAR=VALUE ...] -- ARGS...: dry-run the launcher; sets OUT, RC
     done
     shift
     OUT="$(cd "${T}/work" && env -u XDG_CACHE_HOME -u PIXI_HOME -u PIXI_CACHE_DIR -u UV_CACHE_DIR \
-        -u PIP_CACHE_DIR -u BW_PKG_CACHE_DIR HOME="${T}/home" HARNESS_OC2_BIN=/bin/true \
+        -u PIP_CACHE_DIR -u RUFF_CACHE_DIR -u BW_PKG_CACHE_DIR HOME="${T}/home" HARNESS_OC2_BIN=/bin/true \
         ${_env[@]+"${_env[@]}"} "${HARNESS}" --dry-run --share-net "$@" 2> "${T}/err")"
     RC=$?
     ERR="$(cat "${T}/err")"
@@ -337,6 +340,7 @@ check 'the launch binds a generation of the chosen cache' contains "${OUT}" "--b
 check 'the launch sets PIXI_CACHE_DIR' contains "${OUT}" "PIXI_CACHE_DIR=${T}/launch/g"
 check 'the launch sets UV_CACHE_DIR' contains "${OUT}" "UV_CACHE_DIR=${T}/launch/g"
 check 'the launch sets PIP_CACHE_DIR' contains "${OUT}" "PIP_CACHE_DIR=${T}/launch/g"
+check 'the launch sets RUFF_CACHE_DIR' contains "${OUT}" "RUFF_CACHE_DIR=${T}/launch/g"
 check 'a dry run of the launch creates no cache' missing "${T}/launch"
 check 'the pixi home is not mounted inside the cache' absent "${OUT}" ".pixi ${T}/launch/g"
 check 'the sandbox context says the cache is on local disk' contains "${OUT}" "on the host's local disk"
