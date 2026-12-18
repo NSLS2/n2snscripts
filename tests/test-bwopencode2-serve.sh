@@ -327,9 +327,13 @@ check '... saying why' contains "${ERR}" 'must be owned by root and not writable
 run HARNESS_SERVE_OPEN_UID=0 -- --instructions "${T}/more.md"
 check '--instructions with a file not owned by root is refused' rc_is 1
 check '... saying why' contains "${ERR}" 'must be owned by root'
+cp "${T}/more.md" "${T}/unreadable.md" && chmod 000 "${T}/unreadable.md"
+run -- --instructions "${T}/unreadable.md"
+check '--instructions with a file you cannot read is refused' rc_is 1
+check '... saying why' contains "${ERR}" 'is not a regular file you can read'
 run -- --instructions "${T}/work"
 check '--instructions with a directory is refused' rc_is 1
-check '... saying why' contains "${ERR}" 'is not a regular file'
+check '... saying why' contains "${ERR}" 'is not a regular file you can read'
 run -- --instructions "${T}/missing.md"
 check '--instructions with a file that does not exist is refused' rc_is 1
 check '... and says which' contains "${ERR}" "${T}/missing.md"
