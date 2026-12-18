@@ -1033,13 +1033,17 @@ and so is everything in it that the host runs later (git hooks, pixi tasks,
 grow to half of the host's memory. pixi (rattler), uv and pip keep what they
 download under `$HOME/.cache`, and a few `pixi exec` or `pixi install` runs put
 gigabytes there. The launchers therefore give the three tools a cache on the
-host's local disk, in a directory of their own:
+host's local disk, in a directory of their own. ruff gets one there too, so it
+does not write `.ruff_cache/` into the working directory, which is often on
+NFS; ruff names each cache file after the project and its settings, so one
+directory serves every repository:
 
 | Variable set in the sandbox | Value |
 | --- | --- |
 | `PIXI_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/pixi` |
 | `UV_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/uv` |
 | `PIP_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/pip` |
+| `RUFF_CACHE_DIR` | `/var/tmp/bw-cache-UID/gNNNN/ruff` |
 
 Only the directory `gNNNN` is mounted (read-write, at its own path). The
 variables are set whatever the host sets them to: the cache is never the
@@ -1055,7 +1059,7 @@ floating VDI machines it goes with the machine.
 | --- | --- |
 | unset or empty | `/var/tmp/bw-cache-UID` |
 | an absolute path | that directory (not inside a blocked path, see `--rw-path`) |
-| `none` | no package cache is mounted: the tools use `$HOME/.cache` (RAM), as before |
+| `none` | no package cache is mounted: pixi, uv and pip use `$HOME/.cache` (RAM) and ruff the project's `.ruff_cache/`, as before |
 
 **How the directory is made.** The base is created with mode 0700 if it does
 not exist. It must be a real directory (not a symlink) of your user with mode

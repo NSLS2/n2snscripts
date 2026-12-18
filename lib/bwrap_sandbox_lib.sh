@@ -2082,7 +2082,9 @@ resolve_common_paths() {
 # pixi (rattler), uv and pip keep what they download under $HOME/.cache, which
 # is RAM in the sandbox (a tmpfs of up to half the host's memory), and an
 # install of a few environments fills it.  The launchers give them a cache on
-# the host's local disk instead, separate from the host's own caches.
+# the host's local disk instead, separate from the host's own caches.  ruff gets
+# one there too, so that its cache is not written into the working directory,
+# often on NFS (ruff keys each cache file by project, so they can share it).
 #
 #   BW_PKG_CACHE_DIR   unset or empty: /var/tmp/bw-cache-UID
 #                      /absolute/path: that directory (mode 0700, created)
@@ -5124,11 +5126,11 @@ build_prek_mounts() {
     fi
 }
 
-# ── pixi, uv and pip caches on local disk (read-write) ──────────
+# ── pixi, uv, pip and ruff caches on local disk (read-write) ────
 # See "Package cache path" above for the location and the reasons.  The cache
-# is the launcher's own, never the host's: PIXI_CACHE_DIR, UV_CACHE_DIR and
-# PIP_CACHE_DIR are set to it whatever the host sets them to, so a session
-# cannot change what the host's tools later run from.  A directory that cannot
+# is the launcher's own, never the host's: PIXI_CACHE_DIR, UV_CACHE_DIR,
+# PIP_CACHE_DIR and RUFF_CACHE_DIR are set to it whatever the host sets them
+# to, so a session cannot change what the host's tools later run from.  A directory that cannot
 # be made safe stops the launch with an error that names the way out
 # (BW_PKG_CACHE_DIR=none keeps the caches under $HOME, as before).
 
@@ -5140,7 +5142,8 @@ build_prek_mounts() {
 _pkg_cache_refuse() {
     echo "Error: the package cache cannot be used: $1." >&2
     echo "       Set BW_PKG_CACHE_DIR to a directory of yours (mode 0700), or BW_PKG_CACHE_DIR=none to" >&2
-    echo "       keep the pixi, uv and pip caches under \$HOME, which is RAM in the sandbox." >&2
+    echo "       keep the pixi, uv and pip caches under \$HOME, which is RAM in the sandbox (ruff then" >&2
+    echo "       writes .ruff_cache/ in the project)." >&2
     exit 1
 }
 
@@ -5183,7 +5186,7 @@ _pkg_cache_check() {
     # What a session can leave in the generation it has write access to: a
     # symlink or a file where a directory belongs.  _pkg_cache_create refuses
     # it too; a dry run must not say it is fine.
-    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
+    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip" "${PKG_CACHE_DIR}/ruff"; do
         if [[ -e "${_d}" || -L "${_d}" ]] && [[ ! -d "${_d}" || -L "${_d}" ]]; then
             _pkg_cache_refuse "${_d} exists and is a symlink or not a directory: remove it"
         fi
@@ -5192,14 +5195,14 @@ _pkg_cache_check() {
 
 # _pkg_cache_create
 #   Create the base (mode 0700) when it does not exist, then the current
-#   generation and its three subdirectories, all 0700.  Called after
+#   generation and its four subdirectories, all 0700.  Called after
 #   _pkg_cache_check; the base is checked again because it may have appeared,
 #   or mkdir may have failed.
 _pkg_cache_create() {
     local _d
     mkdir -m 0700 -- "${PKG_CACHE_BASE}" 2> /dev/null || true
     _pkg_cache_base_ok || _pkg_cache_refuse "${PKG_CACHE_BASE} is not a directory of this user with mode 0700"
-    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip"; do
+    for _d in "${PKG_CACHE_DIR}" "${PKG_CACHE_DIR}/pixi" "${PKG_CACHE_DIR}/uv" "${PKG_CACHE_DIR}/pip" "${PKG_CACHE_DIR}/ruff"; do
         if ! mkdir -m 0700 -- "${_d}" 2> /dev/null && [[ ! -d "${_d}" || -L "${_d}" ]]; then
             _pkg_cache_refuse "cannot create ${_d}"
         fi
@@ -5207,7 +5210,7 @@ _pkg_cache_create() {
 }
 
 # build_pkg_cache_mounts
-#   Mount the current generation read-write and point the three tools at it.
+#   Mount the current generation read-write and point the four tools at it.
 #   Stops the launch when the cache cannot be used (_pkg_cache_refuse), also
 #   under --dry-run, which makes every check that changes nothing, creates
 #   nothing (a dry run must not change the host) and shows the mount as it
@@ -5242,6 +5245,7 @@ build_pkg_cache_mounts() {
         "PIXI_CACHE_DIR=${PKG_CACHE_DIR}/pixi"
         "UV_CACHE_DIR=${PKG_CACHE_DIR}/uv"
         "PIP_CACHE_DIR=${PKG_CACHE_DIR}/pip"
+        "RUFF_CACHE_DIR=${PKG_CACHE_DIR}/ruff"
     )
 }
 
@@ -6155,7 +6159,7 @@ _bwrap_context_render() {
         _t+="- \`$(_bwrap_context_display "${_d}")\`: $(_bwrap_context_access "${_CTX_MODE["${_d}"]}").${_nl}"
     done
     if [[ -n "${PKG_CACHE_DIR}" ]]; then
-        _t+="- Package caches: \`PIXI_CACHE_DIR\`, \`UV_CACHE_DIR\` and \`PIP_CACHE_DIR\` point into"
+        _t+="- Package caches: \`PIXI_CACHE_DIR\`, \`UV_CACHE_DIR\`, \`PIP_CACHE_DIR\` and \`RUFF_CACHE_DIR\` point into"
         _t+=" \`$(_bwrap_context_display "${PKG_CACHE_DIR}")\`, on the host's local disk. It outlives the session, is shared by your"
         _t+=" sandboxes on this host and is separate from the host's own caches; a new directory is started"
         _t+=" about every two weeks. If \`pixi install\` fails with \"failed to link ... No such file or"
