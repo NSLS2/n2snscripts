@@ -5142,7 +5142,8 @@ build_prek_mounts() {
 _pkg_cache_refuse() {
     echo "Error: the package cache cannot be used: $1." >&2
     echo "       Set BW_PKG_CACHE_DIR to a directory of yours (mode 0700), or BW_PKG_CACHE_DIR=none to" >&2
-    echo "       keep the pixi, uv, pip and ruff caches under \$HOME, which is RAM in the sandbox." >&2
+    echo "       keep the pixi, uv and pip caches under \$HOME, which is RAM in the sandbox (ruff then" >&2
+    echo "       writes .ruff_cache/ in the project)." >&2
     exit 1
 }
 
