@@ -303,6 +303,29 @@ if [[ "${_have}" -eq 1 ]]; then
         grep -qE '(/usr/bin|/usr/local/bin|/snap/bin)/[a-z-]+ (--app=)?http://127\.' <<< "${ERR}"
 fi
 
+# ── --instructions: more instructions for OpenCode ──────────────────────
+
+echo '# Assistant' > "${T}/assistant.md"
+config_content() { grep -o 'OPENCODE_CONFIG_CONTENT=[^ ]*' <<< "${OUT}"; }
+run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless --instructions "${T}/assistant.md"
+check '--instructions is accepted with --serve-headless' rc_is 0
+check '... the file is mounted read-only at its own path' contains "${OUT}" "--ro-bind ${T}/assistant.md ${T}/assistant.md"
+check '... and OpenCode loads it after the sandbox file' contains "$(config_content)" "AGENTS.md\\\"\\,\\\"${T}/assistant.md\\\""
+run -- --no-sandbox-context --instructions "${T}/assistant.md"
+check 'without the sandbox file, OpenCode loads the instructions file alone' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\]"
+echo '# More' > "${T}/more.md"
+run -- --no-sandbox-context --instructions "${T}/assistant.md" --instructions "${T}/more.md"
+check '--instructions may be repeated, each file loaded in order' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\,\\\"${T}/more.md\\\"\\]"
+run -- --instructions "${T}/missing.md"
+check '--instructions with a file that does not exist is refused' rc_is 1
+check '... and says which' contains "${ERR}" "${T}/missing.md"
+mkdir -p "${T}/home/.ssh" && echo x > "${T}/home/.ssh/config"
+run -- --instructions "${T}/home/.ssh/config"
+check '--instructions follows the --ro-path rules (a blocked path is refused)' rc_is 1
+check '... saying why' contains "${ERR}" 'inside the blocked path'
+run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless
+check 'without --instructions only the sandbox file is loaded' contains "$(config_content)" 'AGENTS.md\"\]'
+
 # ── nothing else changed ─────────────────────────────────────────────────
 
 run -- --serve --serve-port 24705

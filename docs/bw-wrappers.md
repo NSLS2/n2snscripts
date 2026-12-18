@@ -376,9 +376,20 @@ files:
 `--exec` mounts the file and sets the two variables but adds no loader, since
 the command is not the agent.
 
+`bwopencode2 --instructions FILE` (may be repeated) adds more files to the same
+`instructions` list, after the sandbox file, and also with
+`--no-sandbox-context`. Each is mounted read-only at its resolved path, with
+the checks of `--ro-path` (it must exist, and blocked paths are refused). It is
+for a program that starts sessions for other people: the n2snassistant server
+extension adds the assistant's own instructions this way, in its `launcher`
+setting (`[".../bwopencode2", "--instructions", "FILE"]`), so they reach the
+assistant's sessions only, not a user's terminal sessions or other
+`--serve-headless` callers such as `bla`.
+
 `--dry-run` prints the generated file after the command, with the other
 generated files (`/etc/resolv.conf`, `/etc/hosts`).
-`--no-sandbox-context` removes the file, the variables and the loader.
+`--no-sandbox-context` removes the file, the variables and its entry in the
+loader; files given with `bwopencode2 --instructions` are still loaded.
 
 To check by hand, ask the agent a question only the file can answer ("is a
 read-only file under `$HOME` with the same inode as a dotfiles file a hard

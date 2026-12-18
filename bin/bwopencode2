@@ -150,6 +150,11 @@
 #                   accumulate multiple paths.  Same blocked-path rules as --ro-path.
 #                   A nested --ro-path/--rw-path overrides the one it sits under,
 #                   so `--rw-path DIR --ro-path DIR/sub` protects DIR/sub.
+#   --instructions FILE
+#                   Mount FILE read-only (as --ro-path) and add it to OpenCode's
+#                   instructions, after the user's own.  May be repeated.  For a
+#                   program that starts sessions for others (n2snassistant passes
+#                   the assistant's instructions this way).
 #   --github-tokens Forward any GH_TOKEN_* environment variables into the sandbox.
 #   --no-sandbox-context
 #                   Do not generate the sandbox context file (see below).
@@ -217,6 +222,9 @@ OC2_CONFIG_BINDS=()
 
 # --serve state.  The password is passed to the server only as OPENCODE_PASSWORD
 # (see build_opencode2_env) and is never written to a file.
+# --instructions files, as given (resolved and checked as --ro-path).
+INSTRUCTION_FILES=()
+
 SERVE=0
 SERVE_OPEN=0
 SERVE_HEADLESS=0
@@ -381,6 +389,15 @@ parse_wrapper_args() {
                 EXTRA_RW_PATHS+=("$2")
                 shift 2
                 ;;
+            --instructions)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --instructions requires a file argument." >&2
+                    exit 1
+                fi
+                EXTRA_RO_PATHS+=("$2")
+                INSTRUCTION_FILES+=("$2")
+                shift 2
+                ;;
             *)
                 break
                 ;;
@@ -490,6 +507,9 @@ Wrapper options (consumed before opencode2 sees the command line):
                   --ro-path/--rw-path may nest: a nested path overrides the one
                   it sits under, so `--rw-path DIR --ro-path DIR/sub` keeps DIR
                   writable but DIR/sub read-only.
+  --instructions FILE
+                  Mount FILE read-only (as --ro-path) and add it to OpenCode's
+                  instructions, after the user's own.  May be repeated.
   --github-tokens Forward any GH_TOKEN_* environment variables into the
                   sandbox so the agent can authenticate the gh(1) CLI.
                   Off by default.  When set, use per-command token selection:
@@ -1910,14 +1930,24 @@ build_opencode2_context() {
         )
     fi
     build_sandbox_context bwopencode2
-    [[ -n "${SANDBOX_CONTEXT_PATH}" && -z "${TEST_CMD}" ]] || return 0
+    [[ -z "${TEST_CMD}" ]] || return 0
 
-    local _path_json
-    if ! _path_json="$(_bwrap_json_quote "${SANDBOX_CONTEXT_PATH}")"; then
-        echo "Warning: bwopencode2: cannot pass the sandbox context file to OpenCode (unusual characters in the path)." >&2
-        return 0
-    fi
-    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={\"instructions\":[${_path_json}]}")
+    local -a _files=()
+    [[ -z "${SANDBOX_CONTEXT_PATH}" ]] || _files+=("${SANDBOX_CONTEXT_PATH}")
+    local _f _path_json _list=""
+    # Mounted at their resolved path (EXTRA_RO_PATHS), so named by it here.
+    for _f in ${INSTRUCTION_FILES[@]+"${INSTRUCTION_FILES[@]}"}; do
+        _files+=("$(validate_extra_path "${_f}" ro)")
+    done
+    for _f in ${_files[@]+"${_files[@]}"}; do
+        if ! _path_json="$(_bwrap_json_quote "${_f}")"; then
+            printf 'Warning: bwopencode2: cannot pass %q to OpenCode as instructions (unusual characters in the path).\n' "${_f}" >&2
+            continue
+        fi
+        _list+="${_list:+,}${_path_json}"
+    done
+    [[ -n "${_list}" ]] || return 0
+    SANDBOX_ENV+=("OPENCODE_CONFIG_CONTENT={\"instructions\":[${_list}]}")
 }
 
 # ═══════════════════════════════════════════════════════════════════
