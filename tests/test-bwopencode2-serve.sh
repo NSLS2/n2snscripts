@@ -316,6 +316,16 @@ check 'without the sandbox file, OpenCode loads the instructions file alone' con
 echo '# More' > "${T}/more.md"
 run -- --no-sandbox-context --instructions "${T}/assistant.md" --instructions "${T}/more.md"
 check '--instructions may be repeated, each file loaded in order' contains "$(config_content)" "\\[\\\"${T}/assistant.md\\\"\\,\\\"${T}/more.md\\\"\\]"
+ln -sf "${T}/more.md" "${T}/more-link.md"
+run -- --no-sandbox-context --instructions "${T}/more.md" --instructions "${T}/more-link.md" --instructions "${T}/more.md"
+check 'a file given twice (also through a symlink) is loaded once' contains "$(config_content)" "\\[\\\"${T}/more.md\\\"\\]"
+cp "${T}/more.md" "${T}/group-writable.md" && chmod 664 "${T}/group-writable.md"
+run -- --instructions "${T}/group-writable.md"
+check '--instructions with a file writable by its group is refused' rc_is 1
+check '... saying why' contains "${ERR}" 'must be owned by root and not writable by group or others'
+run HARNESS_SERVE_OPEN_UID=0 -- --instructions "${T}/more.md"
+check '--instructions with a file not owned by root is refused' rc_is 1
+check '... saying why' contains "${ERR}" 'must be owned by root'
 run -- --instructions "${T}/work"
 check '--instructions with a directory is refused' rc_is 1
 check '... saying why' contains "${ERR}" 'is not a regular file'

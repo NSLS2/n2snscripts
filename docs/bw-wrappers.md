@@ -379,7 +379,10 @@ the command is not the agent.
 `bwopencode2 --instructions FILE` (may be repeated) adds more files to the same
 `instructions` list, after the sandbox file, and also with
 `--no-sandbox-context`. Each is mounted read-only at its resolved path, with
-the checks of `--ro-path` (it must exist, and blocked paths are refused). It is
+the checks of `--ro-path` (it must exist, and blocked paths are refused); it
+must also be a regular file owned by root and not writable by group or others,
+so the agent cannot change its own instructions through another mount, and a
+file given twice is loaded once. It is
 for a program that starts sessions for other people: the n2snassistant server
 extension adds the assistant's own instructions this way, in its `launcher`
 setting (`[".../bwopencode2", "--instructions", "FILE"]`), so they reach the

@@ -127,7 +127,7 @@ Common wrapper options:
 persists in its data directory), always runs OpenCode 2 with `--standalone`
 (`--exec` bypasses that guard by design), passes only an allowlist of
 `OPENCODE_*` environment variables, does not mount `service.json`, never mounts
-the git `credentials` file, and takes `--instructions FILE` to add a file to
+the git `credentials` file, and takes `--instructions FILE` to add a root-owned file to
 OpenCode's instructions (for n2snassistant); see [docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for
 the authoritative option list.
 
