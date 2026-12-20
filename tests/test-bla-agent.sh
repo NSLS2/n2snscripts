@@ -45,17 +45,18 @@ sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=${USER_NAME}|" \
     "${ROOT}/bin/bla" > "${T}/bin/bla"
 chmod +x "${T}/bin/bla"
 
-# sudo starts the real one with a clean environment, so none is set here.
+# The caller is a made-up name: bla refuses root, and the home lookups are replaced above.
+# A key and N2C_GATEWAY are set on purpose: bla must drop them.
 run() {
-    env -u AIFAPIM_API_KEY -u N2C_GATEWAY -u AIFAPIM_HOST -u AIFAPIM_TOKEN_FILE \
-        SUDO_USER="${USER_NAME}" "${T}/bin/bla" "$@" 2>&1
+    env -u AIFAPIM_HOST -u AIFAPIM_TOKEN_FILE AIFAPIM_API_KEY=inherited-key N2C_GATEWAY=off \
+        SUDO_USER=bla-test-caller "${T}/bin/bla" "$@" 2>&1
 }
 
 OUT="$(run)"
 check 'no agent argument starts bwopencode2' contains "${OUT}" 'args: --n2c-token all'
 check 'no key file is needed' lacks "${OUT}" 'gateway key'
-check 'AIFAPIM_API_KEY is not passed on' lacks "${OUT}" 'AIFAPIM_API_KEY='
-check 'N2C_GATEWAY is not passed on' lacks "${OUT}" 'N2C_GATEWAY='
+check 'an inherited AIFAPIM_API_KEY is not passed on' lacks "${OUT}" 'AIFAPIM_API_KEY='
+check 'an inherited N2C_GATEWAY is not passed on' lacks "${OUT}" 'N2C_GATEWAY='
 check 'the token file is named' contains "${OUT}" "AIFAPIM_TOKEN_FILE=${T}/creds/aifapim/token"
 check 'the gateway host is the default' contains "${OUT}" 'AIFAPIM_HOST=aigw.nsls2.bnl.gov'
 check 'opencode2 is accepted' contains "$(run opencode2)" 'args: --n2c-token all'

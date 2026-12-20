@@ -518,6 +518,8 @@ main() {
         [[ -n "${gateway}" ]] || die "'${AIFAPIM_HOST_PATH}' is empty"
     fi
     export AIFAPIM_HOST="${gateway}"
+    # Token only, whatever the environment held: a key would be sent next to it.
+    unset AIFAPIM_API_KEY N2C_GATEWAY
     # The gateway wants an Entra token and nothing else. The path, not the
     # token: the file is mounted by --n2c-token and the wrapper's plugin reads
     # it, so a token minted mid-session is picked up without a restart.
