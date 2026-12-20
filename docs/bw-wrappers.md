@@ -302,11 +302,10 @@ rather than replace it, because the sandbox mounts the file itself.
 
 #### The AI gateway token
 
-A service account that sends its requests to the AIFAPIM gateway through an
-agents product needs a second credential next to its subscription key
-(`AIFAPIM_API_KEY`, sent as `x-api-key`): an Entra ID token, sent as
-`Authorization: Bearer`. The root service keeps that token in the same layout,
-as the token named `aifapim`, so it is mounted like any other:
+A service account calls the AIFAPIM gateway with an app-only Entra ID token,
+sent as `Authorization: Bearer`, and no subscription key. The gateway accepts it
+only from the NSLS-II NAT pool. The root service keeps that token in the same
+layout, as the token named `aifapim`, so it is mounted like any other:
 
 ```bash
 export N2SN_CREDS_DIR=/run/nsls2/agent/creds
@@ -322,11 +321,8 @@ minutes, and does nothing unless both `AIFAPIM_HOST` and `AIFAPIM_TOKEN_FILE`
 are set. `bwopencode` does not forward the variable: OpenCode 1 does not load
 the plugin.
 
-`bwclaude` and `bwcodex` use a mounted `aifapim` token alone, with no key, and
-the gateway refuses an app-only token on that route. `bla` therefore sets
-`N2C_GATEWAY=off`, so a beamline agent keeps using its key; the token stays
-mounted for the plugin and for skills. Do the same for any other service
-account that starts them.
+`bla` sets no key and no `N2C_GATEWAY`: it runs `bwopencode2` only, and the
+gateway takes the account's app-only token alone.
 
 ## Sandbox context
 

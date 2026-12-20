@@ -4,8 +4,8 @@ Starts a beamline coding agent as the agent service account, so beamline staff
 do not run the `bw*` wrappers as that account themselves. The command is `bla`:
 
 ```bash
-bla                # the default agent, opencode
-bla opencode2      # a named one
+bla                # opencode2
+bla opencode2      # the same
 bla --continue     # open the last conversation instead of a new one (-c)
 bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
 ```
@@ -13,9 +13,8 @@ bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
 account.
 
-beamline-agent, not the caller, decides what the agent can reach. Only the
-agent name is taken from the command line, from a fixed list, and the options
-are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
+beamline-agent, not the caller, decides what the agent can reach. The only
+agent is `opencode2`, and the options are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
 `bla` recognises exactly those words and gives the agent its own fixed
 arguments, so a caller cannot widen the sandbox with `--exec`, `--rw-path`,
 `--ro-path` or `--n2c-token`. The `sudo` rule names the command with no
@@ -23,11 +22,9 @@ arguments, which allows any, so the options need no change to it.
 
 ## Agents
 
-| Name | Wrapper |
-| --- | --- |
-| `opencode` | `bwopencode` |
-| `opencode2` | `bwopencode2` |
-| `claude` | `bwclaude` |
+`bla` runs `opencode2` only, in `bwopencode2`. It accepts the name, so `bla
+opencode2` works, and stops with an error for any other agent (`claude`,
+`opencode`).
 
 The wrapper is run by absolute path, from the directory this script is in.
 `sudo` replaces `PATH` with its `secure_path`, which holds neither
@@ -36,10 +33,12 @@ adds them is only read by a login shell.
 
 ## What the launcher sets
 
-- **The AI gateway key.** Read from `/etc/nsls2/agent/aifapim/key` and passed
-  as `AIFAPIM_API_KEY`, with `AIFAPIM_HOST`. Every `bw*` wrapper understands
-  those two; `bwclaude` turns them into `ANTHROPIC_FOUNDRY_*` itself. The file
-  is never mounted into the sandbox.
+- **The AI gateway.** `AIFAPIM_HOST`, from `/etc/nsls2/agent/aifapim/host`
+  (`aigw.nsls2.bnl.gov` when the file is missing), and `AIFAPIM_TOKEN_FILE`,
+  the path of the `aifapim` token below. The gateway needs that Entra token
+  and no key. The `aifapim-entra` plugin reads the file on every request, so
+  a token minted during a session is picked up. There is no subscription key
+  on the host.
 - **The NSLS-II API tokens.** `N2SN_CREDS_DIR=/run/nsls2/agent/creds` and
   `--n2c-token all`, so the wrapper mounts every token the root minter keeps,
   read-only, one file each. `all` rather than a list of names because the
@@ -159,9 +158,7 @@ adds them is only read by a login shell.
   chooses, in the agent directory `bla` always starts it in. Without it the
   agent starts a new one, and earlier ones are chosen inside the agent. With no earlier conversation OpenCode 2.4.4
   shows a short "Expected a string starting with "ses"" message and then
-  starts a new one, so it is safe to use every time. `opencode` and `claude`
-  take the same flag; their history is kept in the same home, which was not
-  checked.
+  starts a new one, so it is safe to use every time.
 - **`XDG_CACHE_HOME`.** `/run/nsls2/agent/home/<caller>/cache`, shared across
   that caller's sessions, so the ~11 MB the agent downloads on a cold start is
   not fetched again each time. It holds nothing personal, unlike the session
@@ -172,7 +169,7 @@ adds them is only read by a login shell.
   `/usr/local/bin`, where the agents are installed, so the wrappers would not
   find them.
 
-Both the key and the tokens come from the `n2c_agent` role in NSLS2/ansible.
+The tokens and the gateway host come from the `n2c_agent` role in NSLS2/ansible.
 
 ## Web UI
 
@@ -216,8 +213,7 @@ after stopping the server.
   terminal's. `--gui` cannot be combined with `--continue`: the web UI lists
   earlier conversations itself. Sign-ins saved with `/connect` are separate
   too.
-- **`opencode2` only,** because only `bwopencode2` has `--serve-headless`. It
-  needs `DISPLAY`.
+- **It needs `DISPLAY`.**
 - **The password is in the sandbox's environment** (as `OPENCODE_PASSWORD`,
   see `--serve-headless`), so the agent can read it, and so can anyone who
   can read the agent's `/proc` entry. It is new for every session, and the
@@ -261,4 +257,4 @@ refuses when the caller is root.
 
 `/opt/nsls2/libexec/agent-account-check` (ansible `base` role) runs first, as
 it does in the `bw*` wrappers, so a refused account never reaches the audit
-line or the gateway key. When the script is not installed this is a no-op.
+line. When the script is not installed this is a no-op.
