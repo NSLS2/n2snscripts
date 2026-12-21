@@ -94,7 +94,8 @@ while True:
         break
     out += data
 sys.stdout.buffer.write(out)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+status = os.waitpid(pid, 0)[1]
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
 ' "${BLA}" "$@" < /dev/null 2> /dev/null)"
     RC=$?
     LOG="$(< "${FAKE_SUDO_LOG}")"
