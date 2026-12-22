@@ -8,6 +8,7 @@ bla                # the default agent, opencode
 bla opencode2      # a named one
 bla --continue     # open the last conversation instead of a new one (-c)
 bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
+bla tiled-login    # let the agent read Tiled as you, for at most 8 hours
 ```
 
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
@@ -20,6 +21,8 @@ are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
 arguments, so a caller cannot widen the sandbox with `--exec`, `--rw-path`,
 `--ro-path` or `--n2c-token`. The `sudo` rule names the command with no
 arguments, which allows any, so the options need no change to it.
+`tiled-login`, `tiled-status` and `tiled-logout` start no agent; see
+[Reading Tiled as a person](#reading-tiled-as-a-person).
 
 ## Agents
 
@@ -232,6 +235,67 @@ after stopping the server.
   message as a sign of this.
 - **The link is on Chrome's command line** for a moment, readable with `ps`.
   It works once and expires after 5 minutes.
+
+## Reading Tiled as a person
+
+The agent account has no access to a beamline's data in Tiled. A person can
+lend it their own read access for a while:
+
+```bash
+bla tiled-login    # sign in with your own BNL account
+bla tiled-status   # who is signed in, and how long is left
+bla tiled-logout   # end the sign-in now
+```
+
+`bla tiled-login` shows a sign-in page address, a QR code and a code in the
+terminal, and waits until you have signed in. After that the agent reads Tiled
+as you. It is read-only: the agent cannot write or delete anything in Tiled
+with it.
+
+- **Sign in on your phone.** Scan the QR code and sign in there. Do not sign
+  in in a browser on the workstation: it is shared, and your Microsoft session
+  would stay in the shared browser profile for the next person. If you have to
+  use the workstation, use a private window and close it when you are done.
+- **The sign-in is for the whole host,** not for one terminal or one account.
+  Everyone who starts `bla` on that host while it lasts uses the read access
+  of the person who signed in. `bla tiled-status` shows whose it is, and so
+  does a line that every `bla` start prints.
+- **It lasts at most 8 hours.** After that the agent can no longer read Tiled
+  until someone signs in again. `bla tiled-logout` ends it sooner; use it when
+  you leave the beamline.
+- **One person at a time.** A new `bla tiled-login` replaces the sign-in of
+  the person before.
+
+At startup `bla` prints one of these, or nothing on a host where this is not
+set up:
+
+```text
+bla: Tiled: signed in as jdoe@bnl.gov, 7 h 42 min left (until 17:30)
+bla: nobody is signed in to Tiled; 'bla tiled-login' lets the agent read Tiled as you
+```
+
+How it works. The three commands run as the caller, never as the agent
+account, and create nothing in the caller's home. Each one runs the root token
+minter through `sudo -n`:
+
+```text
+/usr/local/sbin/n2c-agent-mint obo tiled login|status|logout
+```
+
+The minter does the sign-in, keeps the session and its deadline, and writes
+the token the agent reads, `/run/nsls2/agent/creds/tiled/token`, which
+`--n2c-token all` already mounts. The `sudo` rule (`sudo` role in NSLS2/ansible) allows
+the accounts that may run `bla` exactly those three command lines, without a
+password. `bla` first asks `sudo -n -l` whether the command is allowed, which
+runs nothing. If it is not, `bla` says that Tiled sign-in is not set up for
+that account on this host. Otherwise the messages and the exit status are the
+minter's: `tiled-status` exits 0 when someone is signed in and 3 when nobody
+is.
+
+`bla` refuses these commands for root and for the agent account, so an agent
+cannot start a sign-in, and the agent account has no `sudo` rule for the
+minter. They take no other argument or option. `tiled-login` needs a
+terminal.
 
 ## Terminal
 
