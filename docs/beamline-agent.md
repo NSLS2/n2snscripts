@@ -284,7 +284,7 @@ minter through `sudo -n`:
 
 The minter does the sign-in, keeps the session and its deadline, and writes
 the token the agent reads, `/run/nsls2/agent/creds/tiled/token`, which
-`--n2c-token all` already mounts. The `sudo` rule (`n2c_agent` role) allows
+`--n2c-token all` already mounts. The `sudo` rule (`sudo` role in NSLS2/ansible) allows
 the accounts that may run `bla` exactly those three command lines, without a
 password. `bla` first asks `sudo -n -l` whether the command is allowed, which
 runs nothing. If it is not, `bla` says that Tiled sign-in is not set up for
