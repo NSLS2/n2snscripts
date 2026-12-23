@@ -411,7 +411,7 @@ parse_wrapper_args() {
                 shift 2
                 ;;
             --opencode2-dir)
-                if [[ $# -lt 2 ]]; then
+                if [[ $# -lt 2 || -z "$2" ]]; then
                     echo "Error: --opencode2-dir requires a directory argument." >&2
                     exit 1
                 fi

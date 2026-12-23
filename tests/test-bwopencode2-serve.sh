@@ -398,6 +398,7 @@ make_build "${VROOT}/linked"
 ln -sf "${T}/outside/${BIN_REL}" "${VROOT}/linked/${BIN_REL}"
 refused 'with a binary linked from outside' 'has no executable' -- --opencode2-dir "${VROOT}/linked"
 refused 'without an argument' 'requires a directory argument' -- --opencode2-dir
+refused 'with an empty argument' 'requires a directory argument' -- --opencode2-dir ''
 
 # ── nothing else changed ─────────────────────────────────────────────────
 
