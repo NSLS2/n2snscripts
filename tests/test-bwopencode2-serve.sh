@@ -10,6 +10,7 @@
 
 # shellcheck disable=SC2016  # patterns are single quoted on purpose
 set -uo pipefail
+umask 022 # --opencode2-dir refuses group-writable fixtures
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HARNESS="${ROOT}/tests/bwopencode2-harness"
