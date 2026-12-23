@@ -1410,6 +1410,16 @@ and adds `--standalone` itself (see below). If that binary is missing it falls
 back to `opencode2` from `PATH`. `--exec` runs its command unchanged, so use the
 binary path there too, not `opencode2`.
 
+`--opencode2-dir DIR` runs
+`DIR/node_modules/@opencode/cli/bin/opencode.exe` instead, for a program that
+lets a user choose another version (n2snassistant). `DIR` must be directly
+under `/opt/nsls2/n2snassistant/opencode2`, with symlinks resolved; that
+directory and everything from it down to the binary must be owned by root and
+not writable by group or others, and the binary must not link outside `DIR`. The database guard
+compares the chosen build. `/opt/nsls2/opencode2` stays mounted, because the
+managed `/etc/opencode/opencode.jsonc` loads the OpenTelemetry audit plugin
+from it. It cannot be combined with `--exec`.
+
 | Host | Sandbox | Mount |
 | --- | --- | --- |
 | `~/.config/opencode2/opencode` | `~/.config/opencode` | read-only, symlinks resolved |

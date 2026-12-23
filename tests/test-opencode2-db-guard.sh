@@ -348,6 +348,21 @@ check "-s upgrade needs the guard" test "$(needs -s upgrade)" = yes
 check "upgrade as a later word needs the guard" test "$(needs run upgrade)" = yes
 check "words after -- are never inspected" test "$(needs run -- --help)" = yes
 
+# bwopencode2 --opencode2-dir: the guard is given the chosen build's binary.
+mkdir -p "${T}/wrap/bin" "${T}/wrap/lib" "${T}/versions/9/node_modules/@opencode/cli/bin"
+printf '%s\n' 'oc2db_needs_guard() { :; }' 'oc2db_guard() { echo "bin=$2"; }' > "${T}/wrap/lib/opencode2-db-lock.sh"
+VBIN="${T}/versions/9/node_modules/@opencode/cli/bin/opencode.exe"
+cp "${NEW}" "${VBIN}"
+chmod 755 "${T}/versions" "${T}/versions/9" "${VBIN}"
+OUT="$(bash -c '
+    source "$1"
+    SCRIPT_DIR="$2/wrap/bin" OC2_VERSIONS_ROOT="$2/versions" SERVE_OPEN_UID="$(id -u)" OC2_DATA_SRC="$2/data"
+    parse_wrapper_args --opencode2-dir "$2/versions/9"
+    resolve_opencode2_dir
+    use_opencode2_binary
+    guard_opencode2_db' _ "${ROOT}/bin/bwopencode2" "${T}" 2>&1)"
+check "bwopencode2 --opencode2-dir gives the guard the chosen binary" contains "${OUT}" "bin=${VBIN}\$"
+
 # ── bin/opencode2-db ────────────────────────────────────────────────────
 
 mkdir -p "${T}/py/share/opencode"
