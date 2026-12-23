@@ -10,6 +10,7 @@ models-used:
   - claude-sonnet-4-6
   - claude-sonnet-5
   - claude-sonnet-5-5
+  - claude-sonnet-5-6
   - gpt-5.6-sol
   - gpt-6-astra
   - gpt-6-sol
@@ -25,7 +26,7 @@ scope:
     Shell wrapper scripts (bin/, lib/), the `azoidcapp` Python helper,
     documentation (docs/), and CI/lint configuration — all with human
     review and validation.
-last-updated: 2026-12-08
+last-updated: 2026-12-23
 ---
 
 # AI Disclosure

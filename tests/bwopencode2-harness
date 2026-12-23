@@ -5,7 +5,8 @@
 #     not owned by root there (the library's check is not weakened for real runs);
 #   - serve_port_is_free does not probe real sockets, so a running session
 #     holding 24700 does not change the port the tests expect;
-#   - the OpenCode 2 binary is a stub (HARNESS_OC2_BIN).
+#   - the OpenCode 2 binary is a stub (HARNESS_OC2_BIN), and --opencode2-dir
+#     builds are under HARNESS_OC2_VERSIONS_ROOT.
 #
 #   tests/bwopencode2-harness [bwopencode2 options]
 set -euo pipefail
@@ -20,6 +21,8 @@ serve_port_is_free() {
 }
 # shellcheck disable=SC2034  # read by bwopencode2's functions
 [[ -z "${HARNESS_OC2_BIN:-}" ]] || OC2_INSTALL_BIN="${HARNESS_OC2_BIN}"
+# shellcheck disable=SC2034  # read by bwopencode2's functions
+[[ -z "${HARNESS_OC2_VERSIONS_ROOT:-}" ]] || OC2_VERSIONS_ROOT="${HARNESS_OC2_VERSIONS_ROOT}"
 # Where --serve-open may find a browser, and who must own it: the tests' stubs
 # are owned by the test user, in a directory of its own (HARNESS_SERVE_OPEN_DIRS,
 # space separated; HARNESS_SERVE_OPEN_UID).  Unset or empty, the real rule

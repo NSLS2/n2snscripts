@@ -128,8 +128,10 @@ persists in its data directory), always runs OpenCode 2 with `--standalone`
 (`--exec` bypasses that guard by design), passes only an allowlist of
 `OPENCODE_*` environment variables, does not mount `service.json`, never mounts
 the git `credentials` file, and takes `--instructions FILE` to add a root-owned file to
-OpenCode's instructions (for n2snassistant); see [docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for
-the authoritative option list.
+OpenCode's instructions and `--opencode2-dir DIR` to run another root-owned
+OpenCode 2 build (both for n2snassistant); see
+[docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for the
+authoritative option list.
 
 `bwopencode2` also guards the OpenCode 2 database, which is on NFS: it refuses
 to start while another host, or another OpenCode 2 build, is using it, and
