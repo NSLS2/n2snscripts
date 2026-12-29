@@ -159,66 +159,96 @@ local_display() {
     [[ "${DISPLAY:-}" == :* ]]
 }
 
-# gui_listener
-#   Succeeds when something listens on the web UI's address and port. Prints the
-#   pid when the listener is a process of this account (the agent's sandbox, as
-#   pasta), nothing when it is another user's. Run as the agent account.
-gui_listener() {
-    local line
-    line="$(ss -Hltnp "src $(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1:${GUI_PORT}" 2> /dev/null)" || return 1
-    [[ -n "${line}" ]] || return 1
-    sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' <<< "${line}" | head -n 1
+# proc_start PID
+#   The start time of PID in clock ticks since boot, from /proc. With the pid it
+#   names one process for good: a pid that is reused has another start time.
+proc_start() {
+    local stat
+    local -a f
+    stat="$(< "/proc/$1/stat")" 2> /dev/null || return 1
+    read -ra f <<< "${stat##*) }"
+    printf '%s' "${f[19]}"
 }
 
-# gui_details PID
-#   "pid 123, started by xf08id at Tue Dec 29 09:14:02 2026". The caller's name
-#   is the SUDO_USER of the running session, which is not always visible.
-gui_details() {
-    local who when
-    who="$(tr '\0' '\n' < "/proc/$1/environ" 2> /dev/null | sed -n 's/^SUDO_USER=//p')" || true
-    when="$(ps -o lstart= -p "$1" 2> /dev/null)" || true
-    printf 'pid %s%s%s' "$1" "${who:+, started by ${who}}" "${when:+ at ${when}}"
+# gui_port_busy
+#   Succeeds when something listens on the web UI's address and port.
+gui_port_busy() {
+    [[ -n "$(ss -Hltn "src $(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1:${GUI_PORT}" 2> /dev/null)" ]]
+}
+
+# gui_session
+#   Prints "PID CALLER" of the running web UI session and succeeds, or fails.
+#   Each web UI session writes its own pid and start time in its caller's
+#   directory under AGENT_HOME_BASE (see record_gui_session); a file whose
+#   process is gone, or whose pid now belongs to another process, is ignored.
+#   That pid is bla's own: sudo makes it the leader of the session's process
+#   group, and it stays the same through every exec down to the sandbox.
+gui_session() {
+    local f pid start
+    for f in "${AGENT_HOME_BASE}"/*/gui.pid; do
+        [[ -f "${f}" ]] || continue
+        read -r pid start < "${f}" || continue
+        [[ "${pid}" =~ ^[0-9]+$ && "$(proc_start "${pid}")" == "${start}" ]] || continue
+        printf '%s %s\n' "${pid}" "$(basename "${f%/gui.pid}")"
+        return 0
+    done
+    return 1
+}
+
+# record_gui_session DIR
+#   Run as the agent account, in the process that becomes the sandbox launcher.
+record_gui_session() {
+    printf '%s %s\n' "$$" "$(proc_start "$$")" > "$1/gui.pid"
 }
 
 # refuse_if_gui_running
 #   Exits 75 when a web UI is already running, so the caller's side can tell it
 #   from any other failure and close the browser helper it started.
 refuse_if_gui_running() {
-    local pid
-    pid="$(gui_listener)" || return 0
-    if [[ -n "${pid}" ]]; then
-        echo "${PROGRAM_NAME}: the web UI is already running on this workstation ($(gui_details "${pid}"))." >&2
+    local session pid caller
+    if session="$(gui_session)"; then
+        read -r pid caller <<< "${session}"
+        echo "${PROGRAM_NAME}: the web UI is already running on this workstation (pid ${pid}, started by ${caller} at $(ps -o lstart= -p "${pid}"))." >&2
         echo "    Use '${PROGRAM_NAME} --tui' for a terminal session, or '${PROGRAM_NAME} --stop' to stop it." >&2
-    else
+    elif gui_port_busy; then
         echo "${PROGRAM_NAME}: port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session." >&2
         echo "    Use '${PROGRAM_NAME} --tui' for a terminal session." >&2
+    else
+        return 0
     fi
     exit 75
 }
 
 # stop_gui USER
-#   End the running web UI the way Ctrl-C ends it: TERM to the process group of
-#   the session, which is the sandbox launcher, pasta and the server together.
+#   End the running web UI the way Ctrl-C ends it: INT, then TERM if needed, to
+#   the process group of the session, which sudo made with bla's own pid as its
+#   leader. Never the group of whatever holds the port: with slirp4netns that is
+#   the forwarder, which is not in the session's group and is not the session.
+#   Done when the leader is gone and the port is free, not before.
 stop_gui() {
-    local pid pgid
-    pid="$(gui_listener)" || {
+    local session pid caller sig
+    session="$(gui_session)" || {
+        if gui_port_busy; then
+            die "port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session; it cannot be stopped from here"
+        fi
         echo "${PROGRAM_NAME}: no web UI is running."
         return 0
     }
-    [[ -n "${pid}" ]] || die "port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session; it cannot be stopped from here"
-    pgid="$(ps -o pgid= -p "${pid}" | tr -d ' ')"
-    [[ -n "${pgid}" && "${pgid}" != "$(ps -o pgid= -p $$ | tr -d ' ')" ]] || die "cannot tell which process group to stop (pid ${pid})"
+    read -r pid caller <<< "${session}"
+    [[ "$(ps -o pgid= -p "${pid}" | tr -d ' ')" == "${pid}" ]] || die "pid ${pid} does not lead its process group; not signalling it"
     logger -t "${PROGRAM_NAME}" -p auth.notice \
-        "agent stop: user=$1 host=$(uname -n) $(gui_details "${pid}")"
-    kill -TERM -- "-${pgid}"
-    for _ in {1..20}; do
-        if ! gui_listener > /dev/null; then
-            echo "${PROGRAM_NAME}: the web UI is stopped."
-            return 0
-        fi
-        sleep 0.5
+        "agent stop: user=$1 host=$(uname -n) pid=${pid} started_by=${caller}"
+    for sig in INT TERM; do
+        kill "-${sig}" -- "-${pid}" 2> /dev/null || true
+        for _ in {1..10}; do
+            if ! kill -0 "${pid}" 2> /dev/null && ! gui_port_busy; then
+                echo "${PROGRAM_NAME}: the web UI is stopped."
+                return 0
+            fi
+            sleep 0.5
+        done
     done
-    die "the web UI is still running 10 seconds after TERM (pid ${pid})"
+    die "the web UI is still running 10 seconds after INT and TERM (pid ${pid})"
 }
 
 # ensure_agent_dir HOME
@@ -726,6 +756,7 @@ main() {
     fi
 
     if ((gui)); then
+        record_gui_session "${caller_dir}"
         export BWOPENCODE2_SERVE_PASSWORD="${gui_pw}" BWOPENCODE2_SERVE_PORTS="${GUI_PORT}-${GUI_PORT}"
         mounts+=(--serve-headless --serve-port "${GUI_PORT}")
     fi

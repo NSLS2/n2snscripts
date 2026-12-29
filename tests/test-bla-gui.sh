@@ -194,22 +194,21 @@ fi
 
 # ── a web UI that is already running, and --stop ────────────────────────
 
-# The agent side, as the current user. ss answers from a file, as the real one
-# would for the agent's own session: a process of ours listening, or a line
-# with no process (another user's), or nothing.
+# The agent side, as the current user, with a session directory of its own. A
+# session is a process group led by the pid in <base>/<caller>/gui.pid (what
+# the real one writes through record_gui_session); ss answers for the port from
+# a file: free, or held by a program that is not a session.
 if [[ "$(id -u)" -ne 0 ]]; then
-    mkdir -p "${T}/abin"
+    mkdir -p "${T}/abin" "${T}/agent-base/bla-test-caller"
     cat > "${T}/abin/ss" << EOF
 #!/bin/sh
-case "\$(cat "${T}/ss.mode")" in
-    ours) kill -0 "\$(cat "${T}/session.pid")" 2> /dev/null &&
-        echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:* users:((\"pasta\",pid=\$(cat "${T}/session.pid"),fd=7))" ;;
-    other) echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:*" ;;
-esac
+[ "\$(cat "${T}/ss.mode")" = other ] && echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:*"
 exit 0
 EOF
     chmod +x "${T}/abin/ss"
-    sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=$(id -un)|" "${ROOT}/bin/bla" > "${T}/agent/bla"
+    sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=$(id -un)|" \
+        -e "s|^readonly AGENT_HOME_BASE=.*|readonly AGENT_HOME_BASE=${T}/agent-base|" \
+        "${ROOT}/bin/bla" > "${T}/agent/bla"
     chmod +x "${T}/agent/bla"
     agent() { # agent ARGS... : the agent side, with the password on stdin
         local out rc
@@ -217,29 +216,49 @@ EOF
         rc=$?
         printf '%s\nexit=%s\n' "${out}" "${rc}"
     }
+    PIDFILE="${T}/agent-base/bla-test-caller/gui.pid"
+    # session: a group leader with a child in its group, like bwrap and its
+    # helpers; its pid and start time in the pid file, as record_gui_session
+    # writes them.
+    start_session() {
+        rm -f "${T}/leader.pid" "${T}/child.pid"
+        setsid bash -c 'echo $$ > "$1"; sleep 60 & echo $! > "$2"; wait' _ "${T}/leader.pid" "${T}/child.pid" &
+        for _ in {1..50}; do
+                             [[ -s "${T}/child.pid" ]] && break
+                                                                 sleep 0.1
+        done
+        printf '%s %s\n' "$(< "${T}/leader.pid")" "$(proc_start "$(< "${T}/leader.pid")")" > "${PIDFILE}"
+    }
+    gone() { ! kill -0 "$(< "$1")" 2> /dev/null; }
 
     echo none > "${T}/ss.mode"
+    rm -f "${PIDFILE}"
     check '--stop with nothing running says so' contains "$(agent --stop)" 'no web UI is running'
+    check 'a start with nothing running is not refused' lacks "$(agent --gui | head -3)" 'already running'
+    printf '%s %s\n' "$$" 1 > "${PIDFILE}"
+    check 'a pid file whose start time does not match is ignored' contains "$(agent --stop)" 'no web UI is running'
 
-    setsid bash -c 'echo $$ > "$1"; exec sleep 60' _ "${T}/session.pid" &
-    for _ in {1..50}; do
-                         [[ -s "${T}/session.pid" ]] && break
-                                                               sleep 0.1
-    done
-    echo ours > "${T}/ss.mode"
+    start_session
     OUT="$(agent --gui)"
     check 'a second web UI is refused' contains "${OUT}" 'the web UI is already running'
-    check 'the refusal names the session' contains "${OUT}" "pid $(< "${T}/session.pid")"
-    check 'the refusal offers --tui and --stop' contains "${OUT}" "--stop"
+    check 'the refusal names the session' contains "${OUT}" "pid $(< "${T}/leader.pid"), started by bla-test-caller"
+    check 'the refusal offers --tui and --stop' contains "${OUT}" '--stop'
     check 'the refusal exits 75' contains "${OUT}" 'exit=75'
-
     OUT="$(agent --stop)"
     check '--stop ends the session' contains "${OUT}" 'the web UI is stopped'
-    check '--stop leaves nothing running' bash -c '! kill -0 "$(< "$1")" 2> /dev/null' _ "${T}/session.pid"
+    check '--stop ends the leader' gone "${T}/leader.pid"
+    check '--stop ends the rest of its group' gone "${T}/child.pid"
 
+    start_session
+    echo "$(< "${T}/child.pid") $(proc_start "$(< "${T}/child.pid")")" > "${PIDFILE}"
+    OUT="$(agent --stop)"
+    check '--stop does not signal a group the recorded pid does not lead' contains "${OUT}" 'does not lead its process group'
+    check '--stop left that group alone' bash -c 'kill -0 "$(< "$1")"' _ "${T}/leader.pid"
+    kill -- "-$(< "${T}/leader.pid")" 2> /dev/null
+
+    rm -f "${PIDFILE}"
     echo other > "${T}/ss.mode"
-    OUT="$(agent --gui)"
-    check 'a port held by another program is refused' contains "${OUT}" 'not a bla session'
+    check 'a port held by another program is refused' contains "$(agent --gui)" 'not a bla session'
     check '--stop does not touch a port held by another program' contains "$(agent --stop)" 'cannot be stopped from here'
 fi
 

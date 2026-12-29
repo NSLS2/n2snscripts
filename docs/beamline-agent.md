@@ -216,11 +216,18 @@ stops it. Closing the window does not; run `bla --gui` again for a new one
 after stopping the server.
 
 `bla --stop` stops it from another terminal. It runs as the agent account
-through the same `sudo` rule, finds the server by asking which process listens
-on the port (`ss`, so there is no PID file to go stale or to name the wrong
-process), sends TERM to that process's group as Ctrl-C does, and waits up to 10
-seconds. It is logged to syslog next to the start line:
-`bla: agent stop: user=<caller> host=<host> pid=<pid>, started by <user> at <time>`.
+through the same `sudo` rule. Each web UI session writes its pid and start time
+in `gui.pid` in its caller's directory under `/run/nsls2/agent/home/`, so
+nothing is added in ansible. The pid is `bla`'s own: `sudo` makes it the leader
+of the session's process group (bwrap, the launcher's helpers and the server's
+sandbox), and it stays the same through every `exec`. `--stop` sends INT, as
+Ctrl-C does, then TERM, to that group, and reports success only when the
+leader is gone and the port is free. It signals only a group led by the
+recorded pid, and ignores a file whose pid has been reused (the start time no
+longer matches). It never signals whatever holds the port: on RHEL 8 that is
+`slirp4netns`, which sits outside the session's group and is not the session.
+It is logged to syslog next to the start line:
+`bla: agent stop: user=<caller> host=<host> pid=<pid> started_by=<user>`.
 Anyone who may run `bla` may stop the server, as anyone may start one.
 
 - **One port.** `24709`, on the agent account's own publish address
@@ -234,9 +241,10 @@ Anyone who may run `bla` may stop the server, as anyone may start one.
       Use 'bla --tui' for a terminal session, or 'bla --stop' to stop it.
   ```
 
-  The name is the `SUDO_USER` of the running session and is left out when it
-  cannot be read. When a program that is not a `bla` session holds the port,
-  the message says so and `--stop` leaves it alone. The refusal exits 75.
+  The name is the caller whose `gui.pid` it is. When a program that is not a
+  `bla` session holds the port (or a session started by an older `bla`, which
+  wrote no `gui.pid`), the message says so and `--stop` leaves it alone. The
+  refusal exits 75.
   Terminal sessions are not affected.
 - **A Chrome profile of its own,** `~/.config/bla/chrome` of the caller, so it
   never attaches to a Chrome the operator has open or shares its cookies.
