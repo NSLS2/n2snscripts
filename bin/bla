@@ -2,8 +2,10 @@
 # bla — the beamline-agent launcher. Starts a beamline coding agent as the
 # agent service account.
 #
-#     bla            # opencode2
+#     bla            # opencode2: the web UI on a local X display, else the terminal
 #     bla --gui      # opencode2 as a web UI in a Chrome app window
+#     bla --tui      # opencode2 in the terminal, even on a local X display
+#     bla --stop     # stop the web UI
 #
 # The only agent is opencode2, which "bla opencode2" also names. This launcher,
 # not the caller, decides what the agent can reach: no option is passed
@@ -138,6 +140,77 @@ open_gui_when_ready() {
     mkdir -p "${HOME}/${GUI_PROFILE}"
     exec setsid "${GUI_BROWSER}" --user-data-dir="${HOME}/${GUI_PROFILE}" \
         --no-first-run --no-default-browser-check "--app=${url}/auth/connect/${code}"
+}
+
+# local_display
+#   Succeeds when DISPLAY is a display of this workstation (":0", ":1.0"), which
+#   is where a Chrome window is wanted. A forwarded one ("localhost:10.0" from
+#   ssh -X) is not: Chrome over X forwarding is slow and may not be installed
+#   where the display is.
+local_display() {
+    [[ "${DISPLAY:-}" == :* ]]
+}
+
+# gui_listener
+#   Succeeds when something listens on the web UI's address and port. Prints the
+#   pid when the listener is a process of this account (the agent's sandbox, as
+#   pasta), nothing when it is another user's. Run as the agent account.
+gui_listener() {
+    local line
+    line="$(ss -Hltnp "src $(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1:${GUI_PORT}" 2> /dev/null)" || return 1
+    [[ -n "${line}" ]] || return 1
+    sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' <<< "${line}" | head -n 1
+}
+
+# gui_details PID
+#   "pid 123, started by xf08id at Tue Dec 29 09:14:02 2026". The caller's name
+#   is the SUDO_USER of the running session, which is not always visible.
+gui_details() {
+    local who when
+    who="$(tr '\0' '\n' < "/proc/$1/environ" 2> /dev/null | sed -n 's/^SUDO_USER=//p')" || true
+    when="$(ps -o lstart= -p "$1" 2> /dev/null)" || true
+    printf 'pid %s%s%s' "$1" "${who:+, started by ${who}}" "${when:+ at ${when}}"
+}
+
+# refuse_if_gui_running
+#   Exits 75 when a web UI is already running, so the caller's side can tell it
+#   from any other failure and close the browser helper it started.
+refuse_if_gui_running() {
+    local pid
+    pid="$(gui_listener)" || return 0
+    if [[ -n "${pid}" ]]; then
+        echo "${PROGRAM_NAME}: the web UI is already running on this workstation ($(gui_details "${pid}"))." >&2
+        echo "    Use '${PROGRAM_NAME} --tui' for a terminal session, or '${PROGRAM_NAME} --stop' to stop it." >&2
+    else
+        echo "${PROGRAM_NAME}: port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session." >&2
+        echo "    Use '${PROGRAM_NAME} --tui' for a terminal session." >&2
+    fi
+    exit 75
+}
+
+# stop_gui USER
+#   End the running web UI the way Ctrl-C ends it: TERM to the process group of
+#   the session, which is the sandbox launcher, pasta and the server together.
+stop_gui() {
+    local pid pgid
+    pid="$(gui_listener)" || {
+        echo "${PROGRAM_NAME}: no web UI is running."
+        return 0
+    }
+    [[ -n "${pid}" ]] || die "port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session; it cannot be stopped from here"
+    pgid="$(ps -o pgid= -p "${pid}" | tr -d ' ')"
+    [[ -n "${pgid}" && "${pgid}" != "$(ps -o pgid= -p $$ | tr -d ' ')" ]] || die "cannot tell which process group to stop (pid ${pid})"
+    logger -t "${PROGRAM_NAME}" -p auth.notice \
+        "agent stop: user=$1 host=$(uname -n) $(gui_details "${pid}")"
+    kill -TERM -- "-${pgid}"
+    for _ in {1..20}; do
+        if ! gui_listener > /dev/null; then
+            echo "${PROGRAM_NAME}: the web UI is stopped."
+            return 0
+        fi
+        sleep 0.5
+    done
+    die "the web UI is still running 10 seconds after TERM (pid ${pid})"
 }
 
 # ensure_agent_dir HOME
@@ -393,7 +466,8 @@ session_home() {
 
 usage() {
     cat << EOF
-Usage: ${PROGRAM_NAME} [-c | --continue] [-g | --gui] [${AGENT}]
+Usage: ${PROGRAM_NAME} [-c | --continue] [-g | --gui | -t | --tui] [${AGENT}]
+       ${PROGRAM_NAME} --stop
 
 Start the ${AGENT} coding agent in its sandbox. It may write only in your agent
 directory, and reaches the AI gateway and the read-only NSLS-II APIs with the
@@ -402,7 +476,11 @@ to this beamline's profile collection repository on GitHub.
 
 -c, --continue  Open the last conversation instead of a new one.
 -g, --gui       Run ${AGENT} as a web UI and open it in a Chrome app window on
-                this desktop. Its history is separate from the terminal's.
+                this desktop. Its history is separate from the terminal's. This
+                is the default when DISPLAY is a display of this workstation
+                (not one forwarded over ssh) and --continue is not given.
+-t, --tui       Run ${AGENT} in this terminal, even on a desktop.
+--stop          Stop the web UI. Only one runs on a workstation at a time.
 
 No other options are accepted.
 EOF
@@ -413,11 +491,13 @@ main() {
     # into the agent's own fixed --continue here; nothing the caller types is
     # passed on.
     local -a args=() tool_args=()
-    local arg gui=0 gui_pw="" ui=""
+    local arg gui=0 tui=0 stop=0 gui_pw="" ui=""
     for arg in "$@"; do
         case "${arg}" in
             -c | --continue) tool_args=(--continue) ;;
             -g | --gui) gui=1 ;;
+            -t | --tui) tui=1 ;;
+            --stop) stop=1 ;;
             *) args+=("${arg}") ;;
         esac
     done
@@ -439,6 +519,10 @@ main() {
     # is reported as a stray argument instead of an unknown agent.
     [[ "${agent}" == "${AGENT}" ]] || die "unknown agent '${agent}': ${PROGRAM_NAME} runs ${AGENT} only"
     [[ $# -le 1 ]] || die "no options are accepted after the agent name (got: ${*:2})"
+    if ((stop)); then
+        ((gui + tui == 0 && ${#tool_args[@]} == 0 && $# == 0)) || die "--stop cannot be combined with other options or an agent name"
+    fi
+    ((gui + tui < 2)) || die "--gui and --tui cannot be combined"
     if ((gui)); then
         ((${#tool_args[@]} == 0)) || die "--gui cannot be combined with --continue: the web UI lists earlier conversations"
     fi
@@ -448,7 +532,17 @@ main() {
     # the agent account cannot create it there. Then re-run as the agent.
     if [[ "$(id -un)" != "${AGENT_ACCOUNT}" ]]; then
         [[ "$(id -un)" != root ]] || die "refusing to run for root"
+        ((!stop)) || exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --stop
         [[ "${gui}" -eq 0 || -n "${DISPLAY:-}" ]] || die "--gui needs a desktop session: DISPLAY is not set"
+        # The default, decided here only: sudo may keep DISPLAY, so the agent
+        # side is always told which one to start.
+        if ((!gui && !tui)) && local_display; then
+            if ((${#tool_args[@]})); then
+                echo "${PROGRAM_NAME}: --continue opens the terminal agent; the web UI lists earlier conversations itself." >&2
+            else
+                gui=1
+            fi
+        fi
         ensure_agent_dir "${HOME}" "$(id -un)"
         check_profile_collection "${HOME}"
         share_profile_collection "${HOME}" "$(id -un)"
@@ -457,7 +551,11 @@ main() {
             # environment, and a command line is visible to other users.
             gui_pw="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             open_gui_when_ready "${gui_pw}" > /dev/null 2>&1 < /dev/null &
-            exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --gui "${agent}" <<< "${gui_pw}"
+            local helper=$! rc=0
+            sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --gui "${agent}" <<< "${gui_pw}" || rc=$?
+            # 75: a web UI already runs, so the helper would only wait a minute.
+            ((rc != 75)) || kill "${helper}" 2> /dev/null || true
+            exit "${rc}"
         fi
         exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" ${tool_args[@]+"${tool_args[@]}"} "${agent}"
     fi
@@ -472,6 +570,9 @@ main() {
     if [[ -f "${ACCOUNT_CHECK}" && -x "${ACCOUNT_CHECK}" ]]; then
         "${ACCOUNT_CHECK}" || exit $?
     fi
+    if ((gui)); then
+        refuse_if_gui_running
+    fi
 
     # Not a permission check: the agent account is already here. SUDO_USER is
     # the only way to tell whose home to find ~/agent and the profile
@@ -481,6 +582,11 @@ main() {
     local user="${SUDO_USER:-}"
     [[ -n "${user}" ]] || die "cannot tell whose home to mount: run ${PROGRAM_NAME} from the account you logged in with, not as ${AGENT_ACCOUNT}"
     [[ "${user}" != root ]] || die "refusing to run for root"
+
+    if ((stop)); then
+        stop_gui "${user}"
+        exit 0
+    fi
 
     local home
     home="$(getent passwd "${user}" | cut -d: -f6)"

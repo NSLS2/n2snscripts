@@ -4,17 +4,19 @@ Starts a beamline coding agent as the agent service account, so beamline staff
 do not run the `bw*` wrappers as that account themselves. The command is `bla`:
 
 ```bash
-bla                # opencode2
+bla                # opencode2: the web UI on a local X display, else the terminal
 bla opencode2      # the same
-bla --continue     # open the last conversation instead of a new one (-c)
+bla --continue     # open the last conversation in the terminal (-c)
 bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
+bla --tui          # opencode2 in the terminal, even on a local X display (-t)
+bla --stop         # stop the web UI
 ```
 
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
 account.
 
 beamline-agent, not the caller, decides what the agent can reach. The only
-agent is `opencode2`, and the options are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
+agent is `opencode2`, and the options are `-c` or `--continue`, `-g` or `--gui`, `-t` or `--tui` and `--stop`. They are not passed through:
 `bla` recognises exactly those words and gives the agent its own fixed
 arguments, so a caller cannot widen the sandbox with `--exec`, `--rw-path`,
 `--ro-path` or `--n2c-token`. The `sudo` rule names the command with no
@@ -178,6 +180,16 @@ a Chrome app window on the caller's desktop. For workstations only, where the
 caller has an X display and `/usr/bin/google-chrome` is installed (RHEL 8 and
 9).
 
+**It is the default** when `DISPLAY` is a display of the workstation itself (it
+starts with `:`, as on the console, VNC or NX), so a plain `bla` opens the
+window there. `bla --tui` (or `-t`) runs the terminal agent instead. A display
+forwarded over `ssh -X` (`localhost:10.0`) does not count: a plain `bla` starts
+the terminal agent, and `bla --gui` still opens the window. `bla --continue`
+also starts the terminal agent, with a note saying why, because the web UI lists
+earlier conversations itself. `--gui` with `--tui` or with `--continue` is
+refused. Only the caller's side decides: the agent side is told which one to
+start, whatever `DISPLAY` `sudo` keeps.
+
 The browser has to run as the caller, who owns the X display, while the agent
 stays the agent account, which cannot reach it. Opening the display to the
 agent account (`xhost`) would hand its processes, for every caller on the
@@ -200,12 +212,29 @@ The terminal stays attached to the server: it shows its output, and Ctrl-C
 stops it. Closing the window does not; run `bla --gui` again for a new one
 after stopping the server.
 
+`bla --stop` stops it from another terminal. It runs as the agent account
+through the same `sudo` rule, finds the server by asking which process listens
+on the port (`ss`, so there is no PID file to go stale or to name the wrong
+process), sends TERM to that process's group as Ctrl-C does, and waits up to 10
+seconds. It is logged to syslog next to the start line:
+`bla: agent stop: user=<caller> host=<host> pid=<pid>, started by <user> at <time>`.
+Anyone who may run `bla` may stop the server, as anyone may start one.
+
 - **One port.** `24709`, on the agent account's own publish address
   `127.H1.H2.1`, which is a function of its uid (the same arithmetic as
   `net_publish_prefix` in `lib/bwrap_sandbox_lib.sh`; `tests/test-bla-gui.sh`
-  checks that they agree). A second `bla --gui` on the same workstation
-  fails with "port 24709 is in use" while the first runs, and its helper
-  gives up. Terminal sessions are not affected.
+  checks that they agree). While one runs, a second `bla` that would start the
+  web UI (the default included) stops, closes its browser helper and says so:
+
+  ```text
+  bla: the web UI is already running on this workstation (pid 41233, started by xf08id at Tue Dec 29 09:14:02 2026).
+      Use 'bla --tui' for a terminal session, or 'bla --stop' to stop it.
+  ```
+
+  The name is the `SUDO_USER` of the running session and is left out when it
+  cannot be read. When a program that is not a `bla` session holds the port,
+  the message says so and `--stop` leaves it alone. The refusal exits 75.
+  Terminal sessions are not affected.
 - **A Chrome profile of its own,** `~/.config/bla/chrome` of the caller, so it
   never attaches to a Chrome the operator has open or shares its cookies.
 - **Separate history.** The web UI has its own database,
@@ -213,7 +242,7 @@ after stopping the server.
   terminal's. `--gui` cannot be combined with `--continue`: the web UI lists
   earlier conversations itself. Sign-ins saved with `/connect` are separate
   too.
-- **It needs `DISPLAY`.**
+- **It needs `DISPLAY`.** `--gui` stops with a message when it is not set; the default needs a local one.
 - **The password is in the sandbox's environment** (as `OPENCODE_PASSWORD`,
   see `--serve-headless`), so the agent can read it, and so can anyone who
   can read the agent's `/proc` entry. It is new for every session, and the

@@ -48,7 +48,7 @@ chmod +x "${T}/bin/bla"
 # The caller is a made-up name: bla refuses root, and the home lookups are replaced above.
 # A key and N2C_GATEWAY are set on purpose: bla must drop them.
 run() {
-    env -u AIFAPIM_HOST -u AIFAPIM_TOKEN_FILE AIFAPIM_API_KEY=inherited-key N2C_GATEWAY=off \
+    env -u AIFAPIM_HOST -u AIFAPIM_TOKEN_FILE -u DISPLAY AIFAPIM_API_KEY=inherited-key N2C_GATEWAY=off \
         SUDO_USER=bla-test-caller "${T}/bin/bla" "$@" 2>&1
 }
 

@@ -63,8 +63,25 @@ if [[ "$(id -u)" -ne 0 ]]; then
         contains "$("${BLA}" -g -c opencode2 2>&1)" 'cannot be combined with --continue'
     check '--gui without a desktop is refused' \
         contains "$(env -u DISPLAY "${BLA}" --gui 2>&1)" 'DISPLAY is not set'
+    check '--gui with --tui is refused' \
+        contains "$("${BLA}" -g -t 2>&1)" '--gui and --tui cannot be combined'
+    check '--stop with another option is refused' \
+        contains "$("${BLA}" --stop -c 2>&1)" '--stop cannot be combined'
+    check '--stop with an agent name is refused' \
+        contains "$("${BLA}" --stop opencode2 2>&1)" '--stop cannot be combined'
 fi
-check 'the usage names both spellings' contains "$("${BLA}" --help)" '[-g | --gui]'
+check 'the usage names both spellings' contains "$("${BLA}" --help)" '[-g | --gui | -t | --tui]'
+check 'the usage names --stop' contains "$("${BLA}" --help)" '--stop'
+
+# ── which display counts ────────────────────────────────────────────────
+
+for D in :0 :1.0 :10; do
+    check "DISPLAY=${D} is local" env DISPLAY="${D}" bash -c 'source "$1"; set +o errexit; local_display' _ "${BLA}"
+done
+for D in localhost:10.0 host.example:0 ""; do
+    check "DISPLAY='${D}' is not local" \
+        bash -c 'DISPLAY="$2"; source "$1"; set +o errexit; ! local_display' _ "${BLA}" "${D}"
+done
 
 # ── the helper ──────────────────────────────────────────────────────────
 
@@ -118,6 +135,108 @@ if [[ -n "${PORT}" ]]; then
     check 'the browser gets a profile of its own' \
         contains "${ARGS}" "--user-data-dir=${T}/home/.config/bla/chrome"
     check 'the password is not on the browser command line' lacks "${ARGS}" secret000000
+fi
+
+# ── the default, as the caller ──────────────────────────────────────────
+
+# A copy run as a caller (the agent account is a name nobody has), with the
+# directory set-up steps and the browser helper replaced and a sudo that only
+# records what it is asked to run. 75 is what the agent side answers when a web
+# UI is already running.
+if [[ "$(id -u)" -ne 0 ]]; then
+    mkdir -p "${T}/cbin" "${T}/caller" "${T}/agent"
+    printf '#!/bin/sh\necho "$*" >> "%s/sudo.log"\ncat > /dev/null\nexit "${FAKE_SUDO_RC:-0}"\n' "${T}" > "${T}/cbin/sudo"
+    chmod +x "${T}/cbin/sudo"
+    sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=bla-nobody|" \
+        -e 's|^        ensure_agent_dir .*|        true|' \
+        -e 's|^        check_profile_collection .*|        true|' \
+        -e 's|^        share_profile_collection .*|        true|' \
+        -e "s#^            open_gui_when_ready .*#            bash -c 'echo \$\$ > ${T}/helper.pid; exec sleep 3' \&#" \
+        "${ROOT}/bin/bla" > "${T}/caller/bla"
+    chmod +x "${T}/caller/bla"
+    caller() { # caller DISPLAY ARGS... : what sudo was asked to run
+        local d="$1"
+        shift
+        : > "${T}/sudo.log"
+        PATH="${T}/cbin:${PATH}" DISPLAY="${d}" "${T}/caller/bla" "$@" 2>&1
+        cat "${T}/sudo.log"
+    }
+    OUT="$(caller :0)"
+    check 'a local display starts the web UI' contains "${OUT}" '--gui opencode2'
+    check 'a local display with --tui starts the terminal' lacks "$(caller :0 --tui)" '--gui'
+    check 'a forwarded display starts the terminal' lacks "$(caller localhost:10.0)" '--gui'
+    check 'a forwarded display with --gui starts the web UI' contains "$(caller localhost:10.0 --gui)" '--gui opencode2'
+    check 'no display starts the terminal' lacks "$(caller '')" '--gui'
+    OUT="$(caller :0 --continue)"
+    check '--continue on a local display starts the terminal' lacks "${OUT}" '--gui'
+    check '--continue on a local display says why' contains "${OUT}" 'opens the terminal agent'
+    check '--continue is passed on' contains "${OUT}" '--continue opencode2'
+    check '--stop is passed on and nothing else' contains "$(caller :0 --stop)" "-u bla-nobody ${T}/caller/bla --stop"
+
+    caller :0 > /dev/null
+    sleep 0.5
+    check 'the browser helper runs while the web UI starts' kill -0 "$(< "${T}/helper.pid")"
+    FAKE_SUDO_RC=75 caller :0 > /dev/null
+    sleep 0.5
+    check 'the browser helper is closed when a web UI already runs' \
+        bash -c '! kill -0 "$(< "$1")" 2> /dev/null' _ "${T}/helper.pid"
+    check 'the exit code of the agent side is passed on' \
+        is "$(
+              PATH="${T}/cbin:${PATH}" DISPLAY=:0 FAKE_SUDO_RC=75 "${T}/caller/bla" > /dev/null 2>&1
+                                                                                                      echo $?
+        )"                                                                                                      75
+    kill "$(< "${T}/helper.pid")" 2> /dev/null
+fi
+
+# ── a web UI that is already running, and --stop ────────────────────────
+
+# The agent side, as the current user. ss answers from a file, as the real one
+# would for the agent's own session: a process of ours listening, or a line
+# with no process (another user's), or nothing.
+if [[ "$(id -u)" -ne 0 ]]; then
+    mkdir -p "${T}/abin"
+    cat > "${T}/abin/ss" << EOF
+#!/bin/sh
+case "\$(cat "${T}/ss.mode")" in
+    ours) kill -0 "\$(cat "${T}/session.pid")" 2> /dev/null &&
+        echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:* users:((\"pasta\",pid=\$(cat "${T}/session.pid"),fd=7))" ;;
+    other) echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:*" ;;
+esac
+exit 0
+EOF
+    chmod +x "${T}/abin/ss"
+    sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=$(id -un)|" "${ROOT}/bin/bla" > "${T}/agent/bla"
+    chmod +x "${T}/agent/bla"
+    agent() { # agent ARGS... : the agent side, with the password on stdin
+        local out rc
+        out="$(echo secret000000 | PATH="${T}/abin:${PATH}" SUDO_USER=bla-test-caller "${T}/agent/bla" "$@" 2>&1)"
+        rc=$?
+        printf '%s\nexit=%s\n' "${out}" "${rc}"
+    }
+
+    echo none > "${T}/ss.mode"
+    check '--stop with nothing running says so' contains "$(agent --stop)" 'no web UI is running'
+
+    setsid bash -c 'echo $$ > "$1"; exec sleep 60' _ "${T}/session.pid" &
+    for _ in {1..50}; do
+                         [[ -s "${T}/session.pid" ]] && break
+                                                               sleep 0.1
+    done
+    echo ours > "${T}/ss.mode"
+    OUT="$(agent --gui)"
+    check 'a second web UI is refused' contains "${OUT}" 'the web UI is already running'
+    check 'the refusal names the session' contains "${OUT}" "pid $(< "${T}/session.pid")"
+    check 'the refusal offers --tui and --stop' contains "${OUT}" "--stop"
+    check 'the refusal exits 75' contains "${OUT}" 'exit=75'
+
+    OUT="$(agent --stop)"
+    check '--stop ends the session' contains "${OUT}" 'the web UI is stopped'
+    check '--stop leaves nothing running' bash -c '! kill -0 "$(< "$1")" 2> /dev/null' _ "${T}/session.pid"
+
+    echo other > "${T}/ss.mode"
+    OUT="$(agent --gui)"
+    check 'a port held by another program is refused' contains "${OUT}" 'not a bla session'
+    check '--stop does not touch a port held by another program' contains "$(agent --stop)" 'cannot be stopped from here'
 fi
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
