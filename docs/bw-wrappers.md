@@ -1475,10 +1475,17 @@ time, so a replaced file is picked up at once.
   replaced that way. The sandbox can also still change the real file at its own
   path in the working tree, as before; the difference is that a replacement of it
   now takes effect in the running session, not at the next start.
+- The files are mounted after the other directories and paths, so the choice
+  sees those mounts (the `--ro-path` and `--rw-path` ones included); only the
+  read-only pin of the pixi home, the sandbox context file and the masks over
+  binaries come after. A `--ro-path` or `--rw-path` of the file, or of a directory
+  above it such as `~/.config/opencode`, wins over the config mount, as it
+  always did: that file is then not mounted from the config at all.
 - The view is used only when the directory shows exactly what the host has: it
   is **below** the working-directory mount (not the mount's own root), nothing is
   mounted inside it, no directory above it is one the launcher replaces (for
-  example the `.opencode` directory), the link's own place is free (not the
+  example the `.opencode` directory; a mount's source does not count, only where
+  it lands), the link's own place is free (not the
   destination of another mount, not a `--ro-path` or `--rw-path`, not in the working
   tree, also when written with `..`), and the directory is not a blocked
   location. Otherwise the file is

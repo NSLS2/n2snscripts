@@ -740,6 +740,7 @@ main() {
     build_dynamic_tool_mounts
     build_n2c_token_mounts
     build_extra_path_mounts
+    build_opencode2_config_files
 
     # Environment variables
     build_env_vars

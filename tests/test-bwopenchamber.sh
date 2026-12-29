@@ -438,5 +438,18 @@ run -- --help
 check '--help succeeds' rc_is 0
 check '--help says no argument is passed through' contains "${OUT}" 'No OpenChamber argument is passed through'
 
+# ── a config file in the working tree is reached through a directory view ──
+
+# bwopencode2's config mounts (tests/test-bwopencode2-config-mount.sh); the
+# call is in this launcher's own build sequence, so it is checked here too.
+mkdir -p "${T}/work/dots"
+echo '{}' > "${T}/work/dots/opencode.json"
+ln -sf "${T}/work/dots/opencode.json" "${T}/home/.config/opencode2/opencode/opencode.json"
+run --
+_cmd="$(tr -s ' \\\n' ' ' <<< "${OUT}")"
+check 'a config file in the working tree is a symlink into a read-only view of its directory' \
+    matches "${_cmd}" "--ro-bind ${T}/work/dots ${T}/home/.config/.bw-config-src/[0-9a-f]{16} .*--symlink ${T}/home/.config/.bw-config-src/[0-9a-f]{16}/opencode.json ${T}/home/.config/opencode/opencode.json"
+check '... and it is not mounted by itself' lacks "${_cmd}" "--ro-bind ${T}/work/dots/opencode.json"
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]

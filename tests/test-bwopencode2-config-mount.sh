@@ -70,10 +70,11 @@ run() {
         -u OPENCODE2_DB_GUARD -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME \
         HOME="${HOME_DIR}" BW_PKG_CACHE_DIR=none HARNESS_OC2_BIN="${T}/oc2/opencode.exe" \
         ${RUN_ENV[@]+"${RUN_ENV[@]}"} \
-        "${HARNESS}" --dry-run --share-net 2> "${T}/err")"
+        "${HARNESS}" --dry-run --share-net ${RUN_ARGS[@]+"${RUN_ARGS[@]}"} 2> "${T}/err")"
     RC=$?
 }
 RUN_ENV=()
+RUN_ARGS=()
 
 # The launcher prints the bwrap command one argument group per line; squeeze
 # the line breaks so a group can be searched for as one string.
@@ -139,6 +140,77 @@ check 'without a file in the working tree no view is made' lacks "${CMD}" "${VIE
 check '... and the files are mounted as before' \
     contains "${CMD}" "--ro-bind ${T}/outside/other.json ${SANDBOX_CONF}/opencode.json"
 
+# ── a mount made after the config mount is seen ──────────────────────────
+
+# The view is decided once every other mount is known: a --ro-path of
+# something inside the directory (a later mount there) sends the files back to
+# the mounts by themselves.
+ln -sf "${DOTS}/opencode.json" "${CONF}/opencode.json"
+ln -s "${DOTS}/cli.json" "${CONF}/cli.json"
+RUN_ARGS=(--ro-path "${DOTS}/plugins")
+run
+RUN_ARGS=()
+CMD_LATE="$(flat "${OUT}")"
+check 'with a later mount inside the directory the file is mounted by itself' \
+    contains "${CMD_LATE}" "--ro-bind ${DOTS}/opencode.json ${SANDBOX_CONF}/opencode.json"
+check '... and no view is made' lacks "${CMD_LATE}" "${VIEW_ROOT}"
+run
+CMD="$(flat "${OUT}")"
+check 'without it the view is made again' contains "${CMD}" "--symlink ${HASH_DIR}/opencode.json ${SANDBOX_CONF}/opencode.json"
+# The context shows the home directory as ~.
+# shellcheck disable=SC2088  # a literal ~ is what is looked for
+check 'the sandbox context lists the view' contains "${OUT}" '~/.config/.bw-config-src/'
+rm "${CONF}/opencode.json" "${CONF}/cli.json"
+ln -s "${T}/outside/other.json" "${CONF}/opencode.json"
+
+# ── an explicit mount of the config file or its directory wins ───────────
+
+# A --rw-path (or --ro-path) of the file, or of the directory above it, is made
+# after the config mounts and replaces them, as it always did: the file is then
+# not mounted from the config, and nothing is made inside the host directory.
+ln -sf "${DOTS}/opencode.json" "${CONF}/opencode.json"
+mkdir -p "${SANDBOX_CONF}"
+echo '{"own":true}' > "${SANDBOX_CONF}/opencode.json"
+no_bind_at() { ! grep -qE -- "--ro-bind [^ ]+ $2( |$)" <<< "$1"; }
+for _what in "${SANDBOX_CONF}" "${SANDBOX_CONF}/opencode.json"; do
+    RUN_ARGS=(--rw-path "${_what}")
+    run
+    RUN_ARGS=()
+    CMD_RW="$(flat "${OUT}")"
+    check "with --rw-path ${_what#"${T}/"} the dry run succeeds" rc_is 0
+    check '... it is mounted read-write as given' contains "${CMD_RW}" "--bind ${_what} ${_what}"
+    check '... the config file is not made a link' no_symlink_at "${CMD_RW}" "${SANDBOX_CONF}/opencode.json"
+    check '... nor mounted over it' no_bind_at "${CMD_RW}" "${SANDBOX_CONF}/opencode.json"
+done
+rm -rf "${SANDBOX_CONF}"
+rm "${CONF}/opencode.json"
+ln -s "${T}/outside/other.json" "${CONF}/opencode.json"
+run
+
+# mounted_over SETUP PATH: run _config_mounted_over for PATH after SETUP.
+mounted_over_rc() {
+    bash -c 'source "$1/bin/bwopencode2"; set +eu; eval "$2"; _config_mounted_over "$3"' \
+        sh "${ROOT}" "$1" "$2" > /dev/null 2>&1
+}
+mounted_over() { mounted_over_rc "$@"; }
+not_mounted_over() {
+    local _rc=0
+    mounted_over_rc "$@" || _rc=$?
+    [[ "${_rc}" -eq 1 ]]
+}
+check 'a later mount at the place covers it' \
+    mounted_over 'OC2_CONFIG_MOUNT_MARK=0; BWRAP_ARGS=(--bind /x /h/.config/opencode/a.json)' /h/.config/opencode/a.json
+check 'a later mount at a directory above covers it' \
+    mounted_over 'OC2_CONFIG_MOUNT_MARK=0; BWRAP_ARGS=(--bind /x /h/.config/opencode)' /h/.config/opencode/a.json
+check 'a mount made before the config mount does not' \
+    not_mounted_over 'BWRAP_ARGS=(--bind /x /h/.config/opencode --dir /y); OC2_CONFIG_MOUNT_MARK=3' /h/.config/opencode/a.json
+check 'a --dir does not replace anything' \
+    not_mounted_over 'OC2_CONFIG_MOUNT_MARK=0; BWRAP_ARGS=(--dir /h/.config/opencode)' /h/.config/opencode/a.json
+check 'the source of a bind does not count' \
+    not_mounted_over 'OC2_CONFIG_MOUNT_MARK=0; BWRAP_ARGS=(--bind /h/.config/opencode /z)' /h/.config/opencode/a.json
+check 'a mount of a sibling does not' \
+    not_mounted_over 'OC2_CONFIG_MOUNT_MARK=0; BWRAP_ARGS=(--bind /x /h/.config/opencode/b.json)' /h/.config/opencode/a.json
+
 # ── where a symlink cannot go ────────────────────────────────────────────
 
 # fits SETUP DEST: run _config_link_fits for DEST in a shell that has sourced
@@ -167,6 +239,32 @@ check 'a place that is a --rw-path does not' \
     not_fits 'EXTRA_RW_PATHS=(/h/.config/opencode/z.json)' /h/.config/opencode/z.json
 check 'a --ro-path of another file does not matter' \
     fits 'EXTRA_RO_PATHS=(/h/.config/opencode/other.json)' /h/.config/opencode/z.json
+
+# plain_rc SETUP DIR: run _config_dir_is_plain_workdir_tree for DIR (working
+# directory /w) after SETUP.  Status 0 is a yes and 1 the function's no.
+plain_rc() {
+    bash -c 'source "$1/bin/bwopencode2"; set +eu; _BIND_DIR=/w; eval "$2"; _config_dir_is_plain_workdir_tree "$3"' \
+        sh "${ROOT}" "$1" "$2" > /dev/null 2>&1
+}
+plain() { plain_rc "$@"; }
+not_plain() {
+    local _rc=0
+    plain_rc "$@" || _rc=$?
+    [[ "${_rc}" -eq 1 ]]
+}
+check 'a directory in the working tree is plain' plain ':' /w/d
+check 'the working-directory root itself is not used' not_plain ':' /w
+check 'a directory outside the working tree is not plain' not_plain ':' /x/d
+check 'the source of a bind at the directory does not count' \
+    plain 'BWRAP_ARGS=(--ro-bind /w/d/plugins /h/.config/opencode/plugins)' /w/d
+check 'a mount below the directory does not make it plain' \
+    not_plain 'BWRAP_ARGS=(--tmpfs /w/d/sub)' /w/d
+check 'a mount at the directory does not make it plain' \
+    not_plain 'BWRAP_ARGS=(--ro-bind /a /w/d)' /w/d
+check 'a directory above it that is replaced does not make it plain' \
+    not_plain 'BWRAP_ARGS=(--tmpfs /w/d)' /w/d/e
+check 'a mount at a directory beside it does not matter' \
+    plain 'BWRAP_ARGS=(--tmpfs /w/other)' /w/d/e
 
 # ── the mounts themselves ────────────────────────────────────────────────
 
