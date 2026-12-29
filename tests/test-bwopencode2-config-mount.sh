@@ -182,6 +182,19 @@ for _what in "${SANDBOX_CONF}" "${SANDBOX_CONF}/opencode.json"; do
     check '... the config file is not made a link' no_symlink_at "${CMD_RW}" "${SANDBOX_CONF}/opencode.json"
     check '... nor mounted over it' no_bind_at "${CMD_RW}" "${SANDBOX_CONF}/opencode.json"
 done
+# The same when the config directory is written with ".." and a trailing slash
+# (XDG_CONFIG_HOME): the mount's destination is canonical, the link's place is not.
+RUN_ARGS=(--rw-path "${SANDBOX_CONF}")
+RUN_ENV=("XDG_CONFIG_HOME=${HOME_DIR}/x/../.config/")
+run
+RUN_ARGS=()
+RUN_ENV=()
+CMD_RW="$(flat "${OUT}")"
+check 'with a config directory written with ".." the --rw-path still wins' rc_is 0
+check '... the config file is not made a link' \
+    no_symlink_at "${CMD_RW}" "${HOME_DIR}/x/../.config//opencode/opencode.json"
+check '... nor mounted over it' \
+    no_bind_at "${CMD_RW}" "${HOME_DIR}/x/../.config//opencode/opencode.json"
 rm -rf "${SANDBOX_CONF}"
 rm "${CONF}/opencode.json"
 ln -s "${T}/outside/other.json" "${CONF}/opencode.json"

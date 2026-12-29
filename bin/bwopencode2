@@ -1876,7 +1876,7 @@ build_opencode2_config_mount() {
 build_opencode2_config_files() {
     [[ ${#OC2_CONFIG_FILE_NAMES[@]} -gt 0 ]] || return 0
 
-    local _i _real _parent _hash _name _dest _root="${OC2_CONFIG_DIR%/*}/.bw-config-src"
+    local _i _real _parent _hash _name _dest _norm _root="${OC2_CONFIG_DIR%/*}/.bw-config-src"
     local -A _views=()
     local -a _links=() _file_binds=()
     for ((_i = 0; _i < ${#OC2_CONFIG_FILE_NAMES[@]}; _i++)); do
@@ -1888,7 +1888,11 @@ build_opencode2_config_files() {
         # its directory) wins over the config mount, as it always did: the
         # file is left out, and neither a link nor a bind is made inside a
         # host directory the sandbox was given on purpose.
+        # Compared as written and with ".." and "//" resolved: a mount's
+        # destination is canonical, the config directory may not be.
+        _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
         ! _config_mounted_over "${_dest}" || continue
+        [[ -z "${_norm}" ]] || ! _config_mounted_over "${_norm}" || continue
         # A symlink, unlike a bind, cannot go where something already is:
         # another mount, a --ro-path or --rw-path of that very file, or a
         # file of the working tree (the config directory may be inside it).
