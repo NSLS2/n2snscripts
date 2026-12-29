@@ -171,9 +171,14 @@ proc_start() {
 }
 
 # gui_port_busy
-#   Succeeds when something listens on the web UI's address and port.
+#   Succeeds when something listens on the web UI's port in a way that blocks
+#   the session's own bind: on its publish address or on every address. A
+#   listener on another loopback address, such as another account's, does not.
 gui_port_busy() {
-    [[ -n "$(ss -Hltn "src $(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1:${GUI_PORT}" 2> /dev/null)" ]]
+    local addr
+    addr="$(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1"
+    ss -Hltn "sport = :${GUI_PORT}" 2> /dev/null |
+        grep -qE "^[^ ]+ +[0-9]+ +[0-9]+ +(${addr//./\\.}|0\.0\.0\.0|\*|\[::\]):${GUI_PORT} "
 }
 
 # gui_session
@@ -197,8 +202,15 @@ gui_session() {
 
 # record_gui_session DIR
 #   Run as the agent account, in the process that becomes the sandbox launcher.
+#   Checks again and writes under one lock, so two starts at the same moment
+#   cannot both pass the check and the second overwrite the first's record.
 record_gui_session() {
+    local fd
+    exec {fd}> "${AGENT_HOME_BASE}/gui.lock"
+    flock "${fd}"
+    refuse_if_gui_running
     printf '%s %s\n' "$$" "$(proc_start "$$")" > "$1/gui.pid"
+    exec {fd}>&-
 }
 
 # refuse_if_gui_running

@@ -149,7 +149,7 @@ fi
 # UI is already running.
 if [[ "$(id -u)" -ne 0 ]]; then
     mkdir -p "${T}/cbin" "${T}/caller" "${T}/agent"
-    printf '#!/bin/sh\necho "$*" >> "%s/sudo.log"\ncat > /dev/null\nexit "${FAKE_SUDO_RC:-0}"\n' "${T}" > "${T}/cbin/sudo"
+    printf '#!/bin/sh\necho "$*" >> "%s/sudo.log"\nexit "${FAKE_SUDO_RC:-0}"\n' "${T}" > "${T}/cbin/sudo"
     chmod +x "${T}/cbin/sudo"
     sed -e "s|^readonly AGENT_ACCOUNT=.*|readonly AGENT_ACCOUNT=bla-nobody|" \
         -e 's|^        ensure_agent_dir .*|        true|' \
@@ -202,7 +202,10 @@ if [[ "$(id -u)" -ne 0 ]]; then
     mkdir -p "${T}/abin" "${T}/agent-base/bla-test-caller"
     cat > "${T}/abin/ss" << EOF
 #!/bin/sh
-[ "\$(cat "${T}/ss.mode")" = other ] && echo "LISTEN 0 5 127.1.2.1:24709 0.0.0.0:*"
+case "\$(cat "${T}/ss.mode")" in
+    other) echo "LISTEN 0 5 0.0.0.0:24709 0.0.0.0:*" ;;
+    elsewhere) echo "LISTEN 0 5 127.9.9.9:24709 0.0.0.0:*" ;;
+esac
 exit 0
 EOF
     chmod +x "${T}/abin/ss"
@@ -256,9 +259,27 @@ EOF
     check '--stop left that group alone' bash -c 'kill -0 "$(< "$1")"' _ "${T}/leader.pid"
     kill -- "-$(< "${T}/leader.pid")" 2> /dev/null
 
+    # Two starts at the same moment: the one that comes second, with the first's
+    # record already written, is refused and leaves that record alone.
+    start_session
+    BEFORE="$(< "${PIDFILE}")"
+    OUT="$(
+           PATH="${T}/abin:${PATH}" bash -c 'source "$1"; set +o errexit; record_gui_session "$2"' _ "${T}/agent/bla" "${T}/agent-base/bla-test-caller" 2>&1
+                                                                                                                                                              echo "exit=$?"
+    )"
+    check 'recording a session while one runs is refused' contains "${OUT}" 'exit=75'
+    check 'a refused record leaves the running session record alone' is "$(< "${PIDFILE}")" "${BEFORE}"
+    kill -- "-$(< "${T}/leader.pid")" 2> /dev/null
+    OUT="$(PATH="${T}/abin:${PATH}" bash -c 'source "$1"; set +o errexit; record_gui_session "$2"; echo "exit=$?"' _ "${T}/agent/bla" "${T}/agent-base/bla-test-caller" 2>&1)"
+    check 'recording a session with none running succeeds' contains "${OUT}" 'exit=0'
+    check 'the record holds a pid and a start time' bash -c '[[ "$(< "$1")" =~ ^[0-9]+\ [0-9]+$ ]]' _ "${PIDFILE}"
+
     rm -f "${PIDFILE}"
     echo other > "${T}/ss.mode"
     check 'a port held by another program is refused' contains "$(agent --gui)" 'not a bla session'
+    echo elsewhere > "${T}/ss.mode"
+    check 'a listener on another loopback address is not in the way' lacks "$(agent --gui | head -3)" 'not a bla session'
+    echo other > "${T}/ss.mode"
     check '--stop does not touch a port held by another program' contains "$(agent --stop)" 'cannot be stopped from here'
 fi
 
