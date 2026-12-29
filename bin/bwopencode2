@@ -1026,10 +1026,11 @@ if [[ $ready -eq 1 ]]; then
     announce first
     # Enter asks for a new link.  The server was started as a background job, so
     # it has no stdin and cannot take the key.  Without a terminal, or at end of
-    # input, stop listening for it: the loop must not spin.
+    # input, stop listening for it: the loop must not spin.  (Some bash versions
+    # print "read error: Input/output error" when the terminal is closed.)
     if [[ -t 0 ]]; then
         while ((!stop)) && kill -0 "$srv" 2> /dev/null; do
-            if IFS= read -r -t 1 _; then
+            if IFS= read -r -t 1 _ 2> /dev/null; then
                 pair
                 announce again
             elif (($? <= 128)); then

@@ -266,7 +266,10 @@ class WrapperTest(unittest.TestCase):
         os.close(master)
         time.sleep(2)
         self.assertIsNone(proc.poll())
-        self.assertEqual(self.reader.pending(0.5), "", "the wrapper printed more after end of input")
+        # The prompt line ends in a blank line; until() stops at its first newline,
+        # so whether the second one is still unread depends on how the output was
+        # chunked.  Only text counts.
+        self.assertEqual(self.reader.pending(0.5).strip(), "", "the wrapper printed more after end of input")
 
 
 class OpenHelperTest(unittest.TestCase):
