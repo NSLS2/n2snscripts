@@ -184,7 +184,8 @@ gui_port_busy() {
 }
 
 # gui_session
-#   Prints "PID CALLER" of the running web UI session and succeeds, or fails.
+#   Prints "PID CALLER START" of the running web UI session (START as recorded
+#   in the file, not read again) and succeeds, or fails.
 #   Each web UI session writes its own pid and start time in its caller's
 #   directory under AGENT_HOME_BASE (see record_gui_session); a file whose
 #   process is gone, or whose pid now belongs to another process, is ignored.
@@ -196,7 +197,7 @@ gui_session() {
         [[ -f "${f}" ]] || continue
         read -r pid start < "${f}" || continue
         [[ "${pid}" =~ ^[0-9]+$ && "$(proc_start "${pid}")" == "${start}" ]] || continue
-        printf '%s %s\n' "${pid}" "$(basename "${f%/gui.pid}")"
+        printf '%s %s %s\n' "${pid}" "$(basename "${f%/gui.pid}")" "${start}"
         return 0
     done
     return 1
@@ -219,9 +220,9 @@ record_gui_session() {
 #   Exits 75 when a web UI is already running, so the caller's side can tell it
 #   from any other failure and close the browser helper it started.
 refuse_if_gui_running() {
-    local session pid caller
+    local session pid caller start
     if session="$(gui_session)"; then
-        read -r pid caller <<< "${session}"
+        read -r pid caller start <<< "${session}"
         echo "${PROGRAM_NAME}: the web UI is already running on this workstation (pid ${pid}, started by ${caller} at $(ps -o lstart= -p "${pid}"))." >&2
         echo "    Use '${PROGRAM_NAME} --tui' for a terminal session, or '${PROGRAM_NAME} --stop' to stop it." >&2
     elif gui_port_busy; then
@@ -252,8 +253,7 @@ stop_gui() {
         echo "${PROGRAM_NAME}: no web UI is running."
         return 0
     }
-    read -r pid caller <<< "${session}"
-    start="$(proc_start "${pid}")"
+    read -r pid caller start <<< "${session}"
     leads() { [[ "$(proc_start "${pid}")" == "${start}" && "$(ps -o pgid= -p "${pid}" | tr -d ' ')" == "${pid}" ]]; }
     leads || die "pid ${pid} does not lead its process group; not signalling it"
     logger -t "${PROGRAM_NAME}" -p auth.notice \
