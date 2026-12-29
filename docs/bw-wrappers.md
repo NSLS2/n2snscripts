@@ -1451,6 +1451,48 @@ mounted under `~/.config/opencode`; because the host and sandbox paths differ, a
 relative symlink inside them cannot resolve and is skipped with a warning
 (absolute symlinks work).
 
+Each other entry of the host config directory (`opencode.json`, `cli.json`,
+`plugins`, ...) is resolved to its real path first, as the table above says.
+A **directory** is mounted read-only by itself. A **file** that is in the
+working tree (below the directory the sandbox mounts read-write, which is where
+a dotfiles repository usually is) is reached through a second, read-only
+mount of its directory at `~/.config/.bw-config-src/<hash>` and a symlink from
+`~/.config/opencode/<name>`; any other file is mounted read-only by itself.
+
+The reason is how a mount of a single file behaves. It follows the file, not its
+name. When the host replaces the file (a `git commit` that makes a pre-commit
+hook set aside and restore uncommitted changes, a checkout, a pull, an editor
+that saves by rename), the sandbox keeps a mount of a file that no longer
+exists. On NFS that is a stale file handle (`ESTALE`): the OpenCode 2 server in
+the sandbox could no longer read its config and every request failed, until the
+sandbox was restarted. Through the directory the file is found by name every
+time, so a replaced file is picked up at once.
+
+- Writing *through* the link or the view fails (both are read-only). The link
+  itself, in the sandbox's tmpfs config directory, can be replaced from inside the
+  sandbox (`rm`, or a rename over it), which gives that session a config of its own
+  until it ends; nothing reaches the host. A file mounted by itself cannot be
+  replaced that way. The sandbox can also still change the real file at its own
+  path in the working tree, as before; the difference is that a replacement of it
+  now takes effect in the running session, not at the next start.
+- The view is used only when the directory shows exactly what the host has: it
+  is **below** the working-directory mount (not the mount's own root), nothing is
+  mounted inside it, no directory above it is one the launcher replaces (for
+  example the `.opencode` directory), the link's own place is not in the
+  working tree, and the directory is not a blocked location. Otherwise the file is
+  mounted by itself, as before, and a replacement on the host still needs a
+  restart of the sandbox. In particular a sandbox started inside one repository
+  does not show a dotfiles repository elsewhere, so it keeps the per-file mounts.
+- The view follows the directory by name, so it too goes stale if the host
+  deletes the directory and creates it again (a checkout to a branch without that
+  directory and back). A directory entry such as `plugins` is still mounted by
+  itself and goes stale the same way, not when a file in it changes.
+- `tests/test-bwopencode2-config-mount.sh` covers the choices above and, with
+  bwrap, a rename on the host.
+- A sandbox started by an earlier launcher keeps the old mounts until it is
+  restarted. `bwopenchamber` shares this code. `bwopencode` (OpenCode 1) is
+  not changed.
+
 ### Isolation from OpenCode 1
 
 OpenCode 2 migrates the OpenCode 1 session database one way and cannot load
