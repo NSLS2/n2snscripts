@@ -205,6 +205,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
 case "\$(cat "${T}/ss.mode")" in
     other) echo "LISTEN 0 5 0.0.0.0:24709 0.0.0.0:*" ;;
     elsewhere) echo "LISTEN 0 5 127.9.9.9:24709 0.0.0.0:*" ;;
+    dualstack) echo "LISTEN 0 5 *:24709 *:*" ;;
+    v6only) echo "LISTEN 0 5 [::]:24709 [::]:*" ;;
 esac
 exit 0
 EOF
@@ -280,6 +282,10 @@ EOF
     check 'a port held by another program is refused' contains "$(agent --gui)" 'not a bla session'
     echo elsewhere > "${T}/ss.mode"
     check 'a listener on another loopback address is not in the way' lacks "$(agent --gui | head -3)" 'not a bla session'
+    echo v6only > "${T}/ss.mode"
+    check 'an IPv6-only listener is not in the way' lacks "$(agent --gui | head -3)" 'not a bla session'
+    echo dualstack > "${T}/ss.mode"
+    check 'a dual-stack listener is' contains "$(agent --gui)" 'not a bla session'
     echo other > "${T}/ss.mode"
     check '--stop does not touch a port held by another program' contains "$(agent --stop)" 'cannot be stopped from here'
 fi
