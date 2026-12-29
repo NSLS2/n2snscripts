@@ -240,7 +240,9 @@ refuse_if_gui_running() {
 #   the forwarder, which is not in the session's group and is not the session.
 #   Done when the leader is gone and the port is free, not before. The leader
 #   is checked again before each signal: once it is gone its pid may belong to
-#   another process, so nothing more is sent.
+#   another process, so nothing more is sent. What is left is the moment between
+#   that check and the kill, which bash cannot close (it has no pidfd); it needs
+#   the whole group gone and the pid reused within microseconds.
 stop_gui() {
     local session pid caller sig start
     session="$(gui_session)" || {
@@ -260,11 +262,11 @@ stop_gui() {
         leads || die "the session leader (pid ${pid}) has exited but the port is still held; not signalling anything else"
         kill "-${sig}" -- "-${pid}" 2> /dev/null || true
         for _ in {1..10}; do
+            sleep 0.5
             if ! kill -0 "${pid}" 2> /dev/null && ! gui_port_busy; then
                 echo "${PROGRAM_NAME}: the web UI is stopped."
                 return 0
             fi
-            sleep 0.5
         done
     done
     die "the web UI is still running 10 seconds after INT and TERM (pid ${pid})"
