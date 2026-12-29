@@ -165,7 +165,7 @@ local_display() {
 proc_start() {
     local stat
     local -a f
-    stat="$(< "/proc/$1/stat")" 2> /dev/null || return 1
+    { stat="$(< "/proc/$1/stat")"; } 2> /dev/null || return 1
     read -ra f <<< "${stat##*) }"
     printf '%s' "${f[19]}"
 }

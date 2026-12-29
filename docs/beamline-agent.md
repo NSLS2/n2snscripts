@@ -230,6 +230,18 @@ It is logged to syslog next to the start line:
 `bla: agent stop: user=<caller> host=<host> pid=<pid> started_by=<user>`.
 Anyone who may run `bla` may stop the server, as anyone may start one.
 
+`--stop` works for a web UI started from a terminal, which is how `bla` is
+started today. RHEL 8's `sudo` (1.9.5) always makes the command the leader of its
+own process group. RHEL 9's (1.9.17) does so only when there is a controlling
+terminal, so a web UI started without one (`su -c`, and probably a desktop
+launcher or `nohup`) is refused with "pid N does not lead its process group; not
+signalling it", and the next `bla` still reports a web UI running. That one has
+to be ended by its own process, as root or the agent account (`kill` the pid in
+the message). It is refused, not guessed at, so that `--stop` never signals
+processes that are not the session's. The network helper that holds the port
+(`slirp4netns` on RHEL 8, `pasta` on RHEL 9) exits when the session does on
+both.
+
 - **One port.** `24709`, on the agent account's own publish address
   `127.H1.H2.1`, which is a function of its uid (the same arithmetic as
   `net_publish_prefix` in `lib/bwrap_sandbox_lib.sh`; `tests/test-bla-gui.sh`

@@ -233,6 +233,7 @@ EOF
         printf '%s %s\n' "$(< "${T}/leader.pid")" "$(proc_start "$(< "${T}/leader.pid")")" > "${PIDFILE}"
     }
     gone() { ! kill -0 "$(< "$1")" 2> /dev/null; }
+    check 'a pid that is gone gives no output at all' is "$(bash -c 'source "$1"; set +o errexit; proc_start 99999999' _ "${ROOT}/bin/bla" 2>&1)" ''
 
     echo none > "${T}/ss.mode"
     rm -f "${PIDFILE}"
