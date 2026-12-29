@@ -1406,6 +1406,16 @@ and adds `--standalone` itself (see below). If that binary is missing it falls
 back to `opencode2` from `PATH`. `--exec` runs its command unchanged, so use the
 binary path there too, not `opencode2`.
 
+`--opencode2-dir DIR` runs
+`DIR/node_modules/@opencode/cli/bin/opencode.exe` instead, for a program that
+lets a user choose another version (n2snassistant). `DIR` must be directly
+under `/opt/nsls2/n2snassistant/opencode2`, with symlinks resolved; that
+directory and everything from it down to the binary must be owned by root and
+not writable by group or others, and the binary must not link outside `DIR`. The database guard
+compares the chosen build. `/opt/nsls2/opencode2` stays mounted, because the
+managed `/etc/opencode/opencode.jsonc` loads the OpenTelemetry audit plugin
+from it. It cannot be combined with `--exec`.
+
 | Host | Sandbox | Mount |
 | --- | --- | --- |
 | `~/.config/opencode2/opencode` | `~/.config/opencode` | read-only, symlinks resolved |
@@ -2518,6 +2528,37 @@ Additional options:
 Note: Codex CLI also enforces its own inner Landlock-based sandbox for
 agent tool calls. The outer `bwrap` here is complementary — it scopes
 the entire Codex process tree, not just agent-issued commands.
+
+### `bwcodex-scan`: a Codex Security scan in one command
+
+```bash
+bwcodex-scan [--model NAME] [REPO_DIR]
+```
+
+Runs a whole-repository Codex Security scan (tests, CI configuration and
+dependencies included, no file changes) and exits. It starts `bwcodex` in
+`REPO_DIR` (the current directory by default) with `N2C_GATEWAY=off`,
+`--init-auth` and `codex exec -c model_provider=openai -m NAME`, so it uses the
+ChatGPT sign-in whatever `~/.codex/config.toml` says.
+
+- **Needs** the sign-in that `bwcodex --init-auth` keeps on this host (sign in
+  once with `bwcodex --init-auth`, see
+  [ChatGPT sign-in](#chatgpt-sign-in-kept-off-the-home-directory)) and the Codex
+  Security plugin installed in `~/.codex`
+  (`bwcodex --init-auth --persist-config --exec codex plugin add codex-security@openai-curated`;
+  `codex plugin list` shows its status). The plugin directories are only kept
+  between sessions by a `bwcodex` that binds them (the plugin-directories
+  change), so install and scan with the same `bwcodex`.
+- **`--model`** must be a model the ChatGPT route offers; the default is
+  `gpt-6-sol`. `/etc/codex/config.toml` sets `gpt-5.4` for the gateway, which
+  the ChatGPT route refuses (`The 'gpt-5.4' model is not supported when using
+  Codex with a ChatGPT account`). Update the default when OpenAI retires the
+  model.
+- **Result:** the plugin writes the report under
+  `$CODEX_HOME/state/plugins/codex-security/scans/REPO_NAME/` (mode 0700; it can
+  hold source excerpts). The script prints the path of the report this run made.
+  Its exit status is `codex`'s.
+- Codex's own approval policy applies; the script does not change it.
 
 ## `lib/bwrap_sandbox_lib.sh`
 

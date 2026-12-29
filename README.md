@@ -22,6 +22,7 @@ docs/   Per-script and per-library documentation
 | `bla` | beamline-agent: start the opencode2 coding agent as the agent service account | [docs/beamline-agent.md](docs/beamline-agent.md) |
 | `bwclaude` | Claude CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwcodex` | OpenAI Codex CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
+| `bwcodex-scan` | Whole-repository Codex Security scan through `bwcodex` with a ChatGPT sign-in, then exit | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwcopilot` | GitHub Copilot CLI in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwopencode` | OpenCode in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
 | `bwopencode2` | OpenCode 2 (`opencode2`) in a bubblewrap sandbox | [docs/bw-wrappers.md](docs/bw-wrappers.md) |
@@ -128,8 +129,10 @@ persists in its data directory), always runs OpenCode 2 with `--standalone`
 (`--exec` bypasses that guard by design), passes only an allowlist of
 `OPENCODE_*` environment variables, does not mount `service.json`, never mounts
 the git `credentials` file, and takes `--instructions FILE` to add a root-owned file to
-OpenCode's instructions (for n2snassistant); see [docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for
-the authoritative option list.
+OpenCode's instructions and `--opencode2-dir DIR` to run another root-owned
+OpenCode 2 build (both for n2snassistant); see
+[docs/bw-wrappers.md](docs/bw-wrappers.md). See each script's `--help` for the
+authoritative option list.
 
 `bwopencode2` also guards the OpenCode 2 database, which is on NFS: it refuses
 to start while another host, or another OpenCode 2 build, is using it, and

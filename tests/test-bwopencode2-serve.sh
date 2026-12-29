@@ -10,6 +10,7 @@
 
 # shellcheck disable=SC2016  # patterns are single quoted on purpose
 set -uo pipefail
+umask 022 # --opencode2-dir refuses group-writable fixtures
 
 ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 HARNESS="${ROOT}/tests/bwopencode2-harness"
@@ -343,6 +344,61 @@ check '--instructions follows the --ro-path rules (a blocked path is refused)' r
 check '... saying why' contains "${ERR}" 'inside the blocked path'
 run BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless
 check 'without --instructions only the sandbox file is loaded' contains "$(config_content)" 'AGENTS.md\"\]'
+
+# ── --opencode2-dir: another OpenCode 2 build ───────────────────────────
+
+VROOT="${T}/versions"
+BIN_REL=node_modules/@opencode/cli/bin/opencode.exe
+make_build() { # make_build DIR: a stub install, modes set and not left to umask
+    mkdir -p "$1/${BIN_REL%/*}"
+    printf '#!/bin/sh\necho "opencode v2.3.0"\n' > "$1/${BIN_REL}"
+    chmod 755 "$1" "$1/${BIN_REL}"
+}
+make_build "${VROOT}/2.3.0"
+make_build "${VROOT}/deep/2.3.0"
+make_build "${T}/outside"
+chmod 755 "${VROOT}"
+ln -s "${T}/outside" "${VROOT}/escape"
+V="${VROOT}/2.3.0"
+run_v() { run HARNESS_OC2_VERSIONS_ROOT="${VROOT}" "$@"; }
+
+run_v -- --opencode2-dir "${V}"
+check '--opencode2-dir is accepted' rc_is 0
+check '... and runs the binary of that build' contains "${OUT}" "${V}/${BIN_REL}"
+check '... with the directory mounted read-only' contains "${OUT}" "--ro-bind ${V} ${V}"
+run_v BWOPENCODE2_SERVE_PASSWORD=a-fixed-password-123 -- --serve-headless --instructions "${T}/more.md" --opencode2-dir "${V}"
+check '--opencode2-dir works with --serve-headless and --instructions' rc_is 0
+check '... running that build' contains "${OUT}" "${V}/${BIN_REL}"
+run_v --
+check 'without --opencode2-dir the default binary runs' contains "${OUT}" "${T}/oc2/opencode.exe"
+check '... and no other build is mounted' lacks "${OUT}" "${VROOT}"
+
+refused() { # refused DESCRIPTION MESSAGE [VAR=VALUE ...] -- ARGS...
+    local _desc="$1" _msg="$2"
+    shift 2
+    run_v "$@"
+    check "--opencode2-dir ${_desc} is refused" rc_is 1
+    check '... saying why' contains "${ERR}" "${_msg}"
+}
+refused 'with --exec' 'cannot be combined with --exec' -- --opencode2-dir "${V}" --exec true
+refused 'outside the root' 'not a directory directly under' -- --opencode2-dir "${T}/outside"
+refused 'two levels down' 'not a directory directly under' -- --opencode2-dir "${VROOT}/deep/2.3.0"
+refused 'as a link leading outside' 'not a directory directly under' -- --opencode2-dir "${VROOT}/escape"
+refused 'not owned by root' 'must be owned by root' HARNESS_SERVE_OPEN_UID=0 -- --opencode2-dir "${V}"
+for _p in "${V}" "${VROOT}" "${V}/${BIN_REL%/*}" "${V}/node_modules" "${V}/${BIN_REL}"; do
+    for _mode in g+w o+w; do
+        chmod "${_mode}" "${_p}"
+        refused "with ${_p#"${T}/"} ${_mode}" 'must be owned by root' -- --opencode2-dir "${V}"
+        chmod go-w "${_p}"
+    done
+done
+mkdir -m 755 "${VROOT}/empty"
+refused 'without a binary' 'has no executable' -- --opencode2-dir "${VROOT}/empty"
+make_build "${VROOT}/linked"
+ln -sf "${T}/outside/${BIN_REL}" "${VROOT}/linked/${BIN_REL}"
+refused 'with a binary linked from outside' 'has no executable' -- --opencode2-dir "${VROOT}/linked"
+refused 'without an argument' 'requires a directory argument' -- --opencode2-dir
+refused 'with an empty argument' 'requires a directory argument' -- --opencode2-dir ''
 
 # ── nothing else changed ─────────────────────────────────────────────────
 

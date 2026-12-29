@@ -69,6 +69,10 @@ if [[ "$(id -u)" -ne 0 ]]; then
         contains "$("${BLA}" --stop -c 2>&1)" '--stop cannot be combined'
     check '--stop with an agent name is refused' \
         contains "$("${BLA}" --stop opencode2 2>&1)" '--stop cannot be combined'
+    check 'a tiled command with --tui is refused' \
+        contains "$("${BLA}" tiled-status --tui 2>&1)" 'takes no other arguments or options'
+    check 'a tiled command with --stop is refused' \
+        contains "$("${BLA}" tiled-status --stop 2>&1)" 'takes no other arguments or options'
 fi
 check 'the usage names both spellings' contains "$("${BLA}" --help)" '[-g | --gui | -t | --tui]'
 check 'the usage names --stop' contains "$("${BLA}" --help)" '--stop'

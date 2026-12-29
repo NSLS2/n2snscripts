@@ -157,6 +157,12 @@
 #                   group or others, so the agent cannot change what it is told.
 #                   For a program that starts sessions for others (n2snassistant
 #                   passes the assistant's instructions this way).
+#   --opencode2-dir DIR
+#                   Run the OpenCode 2 build installed in DIR instead of the
+#                   site's.  DIR must be directly under
+#                   /opt/nsls2/n2snassistant/opencode2; that directory and
+#                   everything from it down to the binary must be owned by root
+#                   and not writable by group or others.  Not with --exec.
 #   --github-tokens Forward any GH_TOKEN_* environment variables into the sandbox.
 #   --no-sandbox-context
 #                   Do not generate the sandbox context file (see below).
@@ -224,6 +230,10 @@ OC2_CONFIG_BINDS=()
 
 # --instructions files, as given (resolved and checked as --ro-path).
 INSTRUCTION_FILES=()
+
+# --opencode2-dir, as given and resolved (see resolve_opencode2_dir).
+OC2_DIR=""
+OC2_DIR_REAL=""
 
 # --serve state.  The password is passed to the server only as OPENCODE_PASSWORD
 # (see build_opencode2_env) and is never written to a file.
@@ -400,6 +410,14 @@ parse_wrapper_args() {
                 INSTRUCTION_FILES+=("$2")
                 shift 2
                 ;;
+            --opencode2-dir)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    echo "Error: --opencode2-dir requires a directory argument." >&2
+                    exit 1
+                fi
+                OC2_DIR="$2"
+                shift 2
+                ;;
             *)
                 break
                 ;;
@@ -514,6 +532,13 @@ Wrapper options (consumed before opencode2 sees the command line):
                   instructions, after the sandbox context file.  May be
                   repeated.  FILE must be owned by root and not writable by
                   group or others.
+  --opencode2-dir DIR
+                  Run the OpenCode 2 build installed in DIR
+                  (DIR/node_modules/@opencode/cli/bin/opencode.exe) instead of
+                  the site's.  DIR must be directly under
+                  /opt/nsls2/n2snassistant/opencode2; that directory and
+                  everything from it down to the binary must be owned by root and
+                  not writable by group or others.  Not with --exec.
   --github-tokens Forward any GH_TOKEN_* environment variables into the
                   sandbox so the agent can authenticate the gh(1) CLI.
                   Off by default.  When set, use per-command token selection:
@@ -1530,6 +1555,47 @@ guard_tool_args() {
 # ansible install path.  --exec commands are left alone.
 # Sets globals: _TOOL_BIN, _TOOL_CMD
 OC2_INSTALL_BIN="/opt/nsls2/opencode2/node_modules/@opencode/cli/bin/opencode.exe"
+# Other builds, one directory each, for --opencode2-dir.
+OC2_VERSIONS_ROOT="/opt/nsls2/n2snassistant/opencode2"
+
+# --opencode2-dir: point OC2_INSTALL_BIN at the build in that directory.  Only a
+# root-owned install directly under OC2_VERSIONS_ROOT is accepted, so nothing
+# the user or the agent can write is run.
+# Sets globals: OC2_DIR_REAL, OC2_INSTALL_BIN
+resolve_opencode2_dir() {
+    [[ -n "${OC2_DIR}" ]] || return 0
+    if [[ -n "${TEST_CMD}" ]]; then
+        echo "Error: --opencode2-dir cannot be combined with --exec." >&2
+        exit 1
+    fi
+    local _root _dir _bin _real _p
+    _root="$(readlink -f -- "${OC2_VERSIONS_ROOT}")" || _root=""
+    _dir="$(readlink -f -- "${OC2_DIR}")" || _dir=""
+    if [[ ! -d "${_dir}" || "${_dir%/*}" != "${_root}" ]]; then
+        echo "Error: --opencode2-dir '${OC2_DIR}' is not a directory directly under ${OC2_VERSIONS_ROOT}." >&2
+        exit 1
+    fi
+    _bin="${_dir}/node_modules/@opencode/cli/bin/opencode.exe"
+    _real="$(readlink -f -- "${_bin}")" || _real=""
+    if [[ ! -f "${_real}" || ! -x "${_real}" || "${_real}" != "${_dir}/"* ]]; then
+        echo "Error: --opencode2-dir '${OC2_DIR}' has no executable node_modules/@opencode/cli/bin/opencode.exe inside it." >&2
+        exit 1
+    fi
+    # The binary and every directory from it up to the root: a writable one
+    # would let the binary be replaced.
+    _p="${_real}"
+    while true; do
+        if ! serve_open_owner_ok "${_p}"; then
+            echo "Error: --opencode2-dir: '${_p}' must be owned by root and not writable by group or others." >&2
+            exit 1
+        fi
+        [[ "${_p}" != "${_root}" ]] || break
+        _p="${_p%/*}"
+    done
+    OC2_DIR_REAL="${_dir}"
+    OC2_INSTALL_BIN="${_real}"
+}
+
 use_opencode2_binary() {
     [[ -z "${TEST_CMD}" ]] || return 0
     [[ -x "${OC2_INSTALL_BIN}" ]] || return 0
@@ -1836,6 +1902,8 @@ build_opencode2_state_dir() {
 # nor the wrapper (--exec, fallback) can run it.  The
 # path is fixed by the ansible base role.  Mounted read-only; nothing is bound
 # when the directory is absent (for example a plain opencode2 elsewhere on PATH).
+# A --opencode2-dir build is bound as well: the site directory is still needed,
+# as /etc/opencode/opencode.jsonc loads the audit plugin from it.
 build_opencode2_install_mount() {
     if [[ -d /opt/nsls2/opencode2 ]]; then
         BWRAP_ARGS+=(
@@ -1845,6 +1913,10 @@ build_opencode2_install_mount() {
         # Already covers the binary run by use_opencode2_binary, so
         # build_dynamic_tool_mounts must not bind its directory again.
         _MOUNTED_PREFIXES["/opt/nsls2/opencode2"]=1
+    fi
+    if [[ -n "${OC2_DIR_REAL}" ]]; then
+        BWRAP_ARGS+=(--ro-bind "${OC2_DIR_REAL}" "${OC2_DIR_REAL}")
+        _MOUNTED_PREFIXES["${OC2_DIR_REAL}"]=1
     fi
 }
 
@@ -1991,6 +2063,7 @@ main() {
     serve_check_args
 
     bwrap_resolve_tool opencode2 "OpenCode 2 is installed by the ansible base role."
+    resolve_opencode2_dir
     use_opencode2_binary
 
     # --exec runs an arbitrary command, so its arguments are not opencode2's.
