@@ -238,9 +238,11 @@ refuse_if_gui_running() {
 #   the process group of the session, which sudo made with bla's own pid as its
 #   leader. Never the group of whatever holds the port: with slirp4netns that is
 #   the forwarder, which is not in the session's group and is not the session.
-#   Done when the leader is gone and the port is free, not before.
+#   Done when the leader is gone and the port is free, not before. The leader
+#   is checked again before each signal: once it is gone its pid may belong to
+#   another process, so nothing more is sent.
 stop_gui() {
-    local session pid caller sig
+    local session pid caller sig start
     session="$(gui_session)" || {
         if gui_port_busy; then
             die "port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session; it cannot be stopped from here"
@@ -249,10 +251,13 @@ stop_gui() {
         return 0
     }
     read -r pid caller <<< "${session}"
-    [[ "$(ps -o pgid= -p "${pid}" | tr -d ' ')" == "${pid}" ]] || die "pid ${pid} does not lead its process group; not signalling it"
+    start="$(proc_start "${pid}")"
+    leads() { [[ "$(proc_start "${pid}")" == "${start}" && "$(ps -o pgid= -p "${pid}" | tr -d ' ')" == "${pid}" ]]; }
+    leads || die "pid ${pid} does not lead its process group; not signalling it"
     logger -t "${PROGRAM_NAME}" -p auth.notice \
         "agent stop: user=$1 host=$(uname -n) pid=${pid} started_by=${caller}"
     for sig in INT TERM; do
+        leads || die "the session leader (pid ${pid}) has exited but the port is still held; not signalling anything else"
         kill "-${sig}" -- "-${pid}" 2> /dev/null || true
         for _ in {1..10}; do
             if ! kill -0 "${pid}" 2> /dev/null && ! gui_port_busy; then

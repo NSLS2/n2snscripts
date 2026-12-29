@@ -225,9 +225,9 @@ EOF
     # session: a group leader with a child in its group, like bwrap and its
     # helpers; its pid and start time in the pid file, as record_gui_session
     # writes them.
-    start_session() {
+    start_session() { # start_session [IGNORE]: IGNORE gives a group that ignores INT
         rm -f "${T}/leader.pid" "${T}/child.pid"
-        setsid bash -c 'echo $$ > "$1"; sleep 60 & echo $! > "$2"; wait' _ "${T}/leader.pid" "${T}/child.pid" &
+        setsid bash -c '[[ -z "$3" ]] || trap "" INT; echo $$ > "$1"; sleep 60 & echo $! > "$2"; wait' _ "${T}/leader.pid" "${T}/child.pid" "${1:-}" &
         for _ in {1..50}; do
                              [[ -s "${T}/child.pid" ]] && break
                                                                  sleep 0.1
@@ -254,6 +254,11 @@ EOF
     check '--stop ends the session' contains "${OUT}" 'the web UI is stopped'
     check '--stop ends the leader' gone "${T}/leader.pid"
     check '--stop ends the rest of its group' gone "${T}/child.pid"
+
+    start_session ignore
+    OUT="$(agent --stop)"
+    check '--stop goes on to TERM when INT is ignored' contains "${OUT}" 'the web UI is stopped'
+    check '--stop with INT ignored ends the leader' gone "${T}/leader.pid"
 
     start_session
     echo "$(< "${T}/child.pid") $(proc_start "$(< "${T}/child.pid")")" > "${PIDFILE}"
