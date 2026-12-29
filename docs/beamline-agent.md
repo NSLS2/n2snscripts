@@ -4,19 +4,20 @@ Starts a beamline coding agent as the agent service account, so beamline staff
 do not run the `bw*` wrappers as that account themselves. The command is `bla`:
 
 ```bash
-bla                # the default agent, opencode
-bla opencode2      # a named one
-bla --continue     # open the last conversation instead of a new one (-c)
+bla                # opencode2: the web UI on a local X display, else the terminal
+bla opencode2      # the same
+bla --continue     # open the last conversation in the terminal (-c)
 bla --gui          # opencode2 as a web UI in a Chrome app window (-g)
+bla --tui          # opencode2 in the terminal, even on a local X display (-t)
+bla --stop         # stop the web UI
 bla tiled-login    # let the agent read Tiled as you, for at most 8 hours
 ```
 
 Staff run it as themselves; it re-runs itself through `sudo` as the agent
 account.
 
-beamline-agent, not the caller, decides what the agent can reach. Only the
-agent name is taken from the command line, from a fixed list, and the options
-are `-c` or `--continue` and `-g` or `--gui`. They are not passed through:
+beamline-agent, not the caller, decides what the agent can reach. The only
+agent is `opencode2`, and the options are `-c` or `--continue`, `-g` or `--gui`, `-t` or `--tui` and `--stop`. They are not passed through:
 `bla` recognises exactly those words and gives the agent its own fixed
 arguments, so a caller cannot widen the sandbox with `--exec`, `--rw-path`,
 `--ro-path` or `--n2c-token`. The `sudo` rule names the command with no
@@ -26,11 +27,9 @@ arguments, which allows any, so the options need no change to it.
 
 ## Agents
 
-| Name | Wrapper |
-| --- | --- |
-| `opencode` | `bwopencode` |
-| `opencode2` | `bwopencode2` |
-| `claude` | `bwclaude` |
+`bla` runs `opencode2` only, in `bwopencode2`. It accepts the name, so `bla
+opencode2` works, and stops with an error for any other agent (`claude`,
+`opencode`).
 
 The wrapper is run by absolute path, from the directory this script is in.
 `sudo` replaces `PATH` with its `secure_path`, which holds neither
@@ -39,10 +38,12 @@ adds them is only read by a login shell.
 
 ## What the launcher sets
 
-- **The AI gateway key.** Read from `/etc/nsls2/agent/aifapim/key` and passed
-  as `AIFAPIM_API_KEY`, with `AIFAPIM_HOST`. Every `bw*` wrapper understands
-  those two; `bwclaude` turns them into `ANTHROPIC_FOUNDRY_*` itself. The file
-  is never mounted into the sandbox.
+- **The AI gateway.** `AIFAPIM_HOST`, from `/etc/nsls2/agent/aifapim/host`
+  (`aigw.nsls2.bnl.gov` when the file is missing), and `AIFAPIM_TOKEN_FILE`,
+  the path of the `aifapim` token below. The gateway needs that Entra token
+  and no key. The `aifapim-entra` plugin reads the file on every request, so
+  a token minted during a session is picked up. There is no subscription key
+  on the host.
 - **The NSLS-II API tokens.** `N2SN_CREDS_DIR=/run/nsls2/agent/creds` and
   `--n2c-token all`, so the wrapper mounts every token the root minter keeps,
   read-only, one file each. `all` rather than a list of names because the
@@ -162,9 +163,7 @@ adds them is only read by a login shell.
   chooses, in the agent directory `bla` always starts it in. Without it the
   agent starts a new one, and earlier ones are chosen inside the agent. With no earlier conversation OpenCode 2.4.4
   shows a short "Expected a string starting with "ses"" message and then
-  starts a new one, so it is safe to use every time. `opencode` and `claude`
-  take the same flag; their history is kept in the same home, which was not
-  checked.
+  starts a new one, so it is safe to use every time.
 - **`XDG_CACHE_HOME`.** `/run/nsls2/agent/home/<caller>/cache`, shared across
   that caller's sessions, so the ~11 MB the agent downloads on a cold start is
   not fetched again each time. It holds nothing personal, unlike the session
@@ -175,7 +174,7 @@ adds them is only read by a login shell.
   `/usr/local/bin`, where the agents are installed, so the wrappers would not
   find them.
 
-Both the key and the tokens come from the `n2c_agent` role in NSLS2/ansible.
+The tokens and the gateway host come from the `n2c_agent` role in NSLS2/ansible.
 
 ## Web UI
 
@@ -183,6 +182,16 @@ Both the key and the tokens come from the `n2c_agent` role in NSLS2/ansible.
 a Chrome app window on the caller's desktop. For workstations only, where the
 caller has an X display and `/usr/bin/google-chrome` is installed (RHEL 8 and
 9).
+
+**It is the default** when `DISPLAY` is a display of the workstation itself (it
+starts with `:`, as on the console, VNC or NX), so a plain `bla` opens the
+window there. `bla --tui` (or `-t`) runs the terminal agent instead. A display
+forwarded over `ssh -X` (`localhost:10.0`) does not count: a plain `bla` starts
+the terminal agent, and `bla --gui` still opens the window. `bla --continue`
+also starts the terminal agent, with a note saying why, because the web UI lists
+earlier conversations itself. `--gui` with `--tui` or with `--continue` is
+refused. Only the caller's side decides: the agent side is told which one to
+start, whatever `DISPLAY` `sudo` keeps.
 
 The browser has to run as the caller, who owns the X display, while the agent
 stays the agent account, which cannot reach it. Opening the display to the
@@ -206,12 +215,49 @@ The terminal stays attached to the server: it shows its output, and Ctrl-C
 stops it. Closing the window does not; run `bla --gui` again for a new one
 after stopping the server.
 
+`bla --stop` stops it from another terminal. It runs as the agent account
+through the same `sudo` rule. Each web UI session writes its pid and start time
+in `gui.pid` in its caller's directory under `/run/nsls2/agent/home/`, so
+nothing is added in ansible. The pid is `bla`'s own: `sudo` makes it the leader
+of the session's process group (bwrap, the launcher's helpers and the server's
+sandbox), and it stays the same through every `exec`. `--stop` sends INT, as
+Ctrl-C does, then TERM, to that group, and reports success only when the
+leader is gone and the port is free. It signals only a group led by the
+recorded pid, and ignores a file whose pid has been reused (the start time no
+longer matches). It never signals whatever holds the port: on RHEL 8 that is
+`slirp4netns`, which sits outside the session's group and is not the session.
+It is logged to syslog next to the start line:
+`bla: agent stop: user=<caller> host=<host> pid=<pid> started_by=<user>`.
+Anyone who may run `bla` may stop the server, as anyone may start one.
+
+`--stop` works for a web UI started from a terminal, which is how `bla` is
+started today. RHEL 8's `sudo` (1.9.5) always makes the command the leader of its
+own process group. RHEL 9's (1.9.17) does so only when there is a controlling
+terminal, so a web UI started without one (`su -c`, and probably a desktop
+launcher or `nohup`) is refused with "pid N does not lead its process group; not
+signalling it", and the next `bla` still reports a web UI running. That one has
+to be ended by its own process, as root or the agent account (`kill` the pid in
+the message). It is refused, not guessed at, so that `--stop` never signals
+processes that are not the session's. The network helper that holds the port
+(`slirp4netns` on RHEL 8, `pasta` on RHEL 9) exits when the session does on
+both.
+
 - **One port.** `24709`, on the agent account's own publish address
   `127.H1.H2.1`, which is a function of its uid (the same arithmetic as
   `net_publish_prefix` in `lib/bwrap_sandbox_lib.sh`; `tests/test-bla-gui.sh`
-  checks that they agree). A second `bla --gui` on the same workstation
-  fails with "port 24709 is in use" while the first runs, and its helper
-  gives up. Terminal sessions are not affected.
+  checks that they agree). While one runs, a second `bla` that would start the
+  web UI (the default included) stops, closes its browser helper and says so:
+
+  ```text
+  bla: the web UI is already running on this workstation (pid 41233, started by xf08id at Tue Dec 29 09:14:02 2026).
+      Use 'bla --tui' for a terminal session, or 'bla --stop' to stop it.
+  ```
+
+  The name is the caller whose `gui.pid` it is. When a program that is not a
+  `bla` session holds the port (or a session started by an older `bla`, which
+  wrote no `gui.pid`), the message says so and `--stop` leaves it alone. The
+  refusal exits 75.
+  Terminal sessions are not affected.
 - **A Chrome profile of its own,** `~/.config/bla/chrome` of the caller, so it
   never attaches to a Chrome the operator has open or shares its cookies.
 - **Separate history.** The web UI has its own database,
@@ -219,8 +265,7 @@ after stopping the server.
   terminal's. `--gui` cannot be combined with `--continue`: the web UI lists
   earlier conversations itself. Sign-ins saved with `/connect` are separate
   too.
-- **`opencode2` only,** because only `bwopencode2` has `--serve-headless`. It
-  needs `DISPLAY`.
+- **It needs `DISPLAY`.** `--gui` stops with a message when it is not set; the default needs a local one.
 - **The password is in the sandbox's environment** (as `OPENCODE_PASSWORD`,
   see `--serve-headless`), so the agent can read it, and so can anyone who
   can read the agent's `/proc` entry. It is new for every session, and the
@@ -325,4 +370,4 @@ refuses when the caller is root.
 
 `/opt/nsls2/libexec/agent-account-check` (ansible `base` role) runs first, as
 it does in the `bw*` wrappers, so a refused account never reaches the audit
-line or the gateway key. When the script is not installed this is a no-op.
+line. When the script is not installed this is a no-op.

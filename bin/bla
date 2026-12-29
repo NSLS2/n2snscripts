@@ -2,17 +2,18 @@
 # bla — the beamline-agent launcher. Starts a beamline coding agent as the
 # agent service account.
 #
-#     bla            # the default agent
-#     bla opencode2  # a named one
+#     bla            # opencode2: the web UI on a local X display, else the terminal
 #     bla --gui      # opencode2 as a web UI in a Chrome app window
+#     bla --tui      # opencode2 in the terminal, even on a local X display
+#     bla --stop     # stop the web UI
 #     bla tiled-login  # let the agent read Tiled as you, for up to 8 hours
 #
-# This launcher, not the caller, decides what the agent can reach: only the
-# agent name is taken from the command line, from a fixed list, and no option
-# is passed through. The calling user is logged to syslog first, so an action
+# The only agent is opencode2, which "bla opencode2" also names. This launcher,
+# not the caller, decides what the agent can reach: no option is passed
+# through. The calling user is logged to syslog first, so an action
 # can be traced to a person even though the agent runs as a shared account.
 #
-# Requires the n2c_agent ansible role (gateway key, token minter) and the base
+# Requires the n2c_agent ansible role (token minter) and the base
 # role (the bw* launchers and the account check).
 
 set -o errexit
@@ -40,22 +41,16 @@ readonly AGENT_ACCOUNT=xfagent
 # /usr/local/bin, where npm installs them.
 readonly AGENT_PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 
-# The agents that may be started, and the wrapper each one runs in. On one
-# line because shfmt's keep_padding indents a multi-line array one space
-# further on every run, so it never settles and CI never goes green.
-declare -A AGENT_WRAPPERS=([opencode]=bwopencode [opencode2]=bwopencode2 [claude]=bwclaude)
-
-# Started when no agent is named, so the common case is just "bla". opencode2
-# because it is the wrapper that sends the gateway an Entra token; opencode
-# sends only the subscription key and the gateway refuses it.
-readonly DEFAULT_AGENT=opencode2
+# The one agent, and the wrapper it runs in. opencode2 because it is the wrapper
+# that sends the gateway an Entra token, which is all the gateway needs.
+readonly AGENT=opencode2
+readonly AGENT_WRAPPER=bwopencode2
 
 # Installed by the n2c_agent role; see its defaults in NSLS2/ansible.
-readonly AIFAPIM_KEY_PATH=/etc/nsls2/agent/aifapim/key
 readonly AGENT_CREDS_DIR=/run/nsls2/agent/creds
-# The gateway. The n2c_agent role writes the host next to the key, from the
-# same variable the base role puts in /etc/profile.d/aifapim.sh, so a gateway
-# move is fixed by a baseline run rather than a release of this script. The
+# The gateway. The n2c_agent role writes the host from the same variable the
+# base role puts in /etc/profile.d/aifapim.sh, so a gateway move is fixed by a
+# baseline run rather than a release of this script. The
 # constant is only the fallback for a host the role has not reached yet.
 readonly AIFAPIM_HOST_PATH=/etc/nsls2/agent/aifapim/host
 readonly AIFAPIM_GATEWAY_HOST=aigw.nsls2.bnl.gov # gitleaks:allow
@@ -153,6 +148,128 @@ open_gui_when_ready() {
     mkdir -p "${HOME}/${GUI_PROFILE}"
     exec setsid "${GUI_BROWSER}" --user-data-dir="${HOME}/${GUI_PROFILE}" \
         --no-first-run --no-default-browser-check "--app=${url}/auth/connect/${code}"
+}
+
+# local_display
+#   Succeeds when DISPLAY is a display of this workstation (":0", ":1.0"), which
+#   is where a Chrome window is wanted. A forwarded one ("localhost:10.0" from
+#   ssh -X) is not: Chrome over X forwarding is slow and may not be installed
+#   where the display is.
+local_display() {
+    [[ "${DISPLAY:-}" == :* ]]
+}
+
+# proc_start PID
+#   The start time of PID in clock ticks since boot, from /proc. With the pid it
+#   names one process for good: a pid that is reused has another start time.
+proc_start() {
+    local stat
+    local -a f
+    { stat="$(< "/proc/$1/stat")"; } 2> /dev/null || return 1
+    read -ra f <<< "${stat##*) }"
+    printf '%s' "${f[19]}"
+}
+
+# gui_port_busy
+#   Succeeds when something listens on the web UI's port in a way that blocks
+#   the session's own bind: on its publish address or on every address (ss
+#   writes 0.0.0.0 for IPv4 and * for a dual-stack IPv6 socket, which also takes
+#   the IPv4 port). A listener on another loopback address, such as another
+#   account's, does not, and neither does an IPv6-only one ([::]).
+gui_port_busy() {
+    local addr
+    addr="$(publish_prefix "$(id -u "${AGENT_ACCOUNT}")").1"
+    ss -Hltn "sport = :${GUI_PORT}" 2> /dev/null |
+        grep -qE "^[^ ]+ +[0-9]+ +[0-9]+ +(${addr//./\\.}|0\.0\.0\.0|\*):${GUI_PORT} "
+}
+
+# gui_session
+#   Prints "PID CALLER START" of the running web UI session (START as recorded
+#   in the file, not read again) and succeeds, or fails.
+#   Each web UI session writes its own pid and start time in its caller's
+#   directory under AGENT_HOME_BASE (see record_gui_session); a file whose
+#   process is gone, or whose pid now belongs to another process, is ignored.
+#   That pid is bla's own: sudo makes it the leader of the session's process
+#   group, and it stays the same through every exec down to the sandbox.
+gui_session() {
+    local f pid start
+    for f in "${AGENT_HOME_BASE}"/*/gui.pid; do
+        [[ -f "${f}" ]] || continue
+        read -r pid start < "${f}" || continue
+        [[ "${pid}" =~ ^[0-9]+$ && "$(proc_start "${pid}")" == "${start}" ]] || continue
+        printf '%s %s %s\n' "${pid}" "$(basename "${f%/gui.pid}")" "${start}"
+        return 0
+    done
+    return 1
+}
+
+# record_gui_session DIR
+#   Run as the agent account, in the process that becomes the sandbox launcher.
+#   Checks again and writes under one lock, so two starts at the same moment
+#   cannot both pass the check and the second overwrite the first's record.
+record_gui_session() {
+    local fd
+    exec {fd}> "${AGENT_HOME_BASE}/gui.lock"
+    flock "${fd}"
+    refuse_if_gui_running
+    printf '%s %s\n' "$$" "$(proc_start "$$")" > "$1/gui.pid"
+    exec {fd}>&-
+}
+
+# refuse_if_gui_running
+#   Exits 75 when a web UI is already running, so the caller's side can tell it
+#   from any other failure and close the browser helper it started.
+refuse_if_gui_running() {
+    local session pid caller start
+    if session="$(gui_session)"; then
+        read -r pid caller start <<< "${session}"
+        echo "${PROGRAM_NAME}: the web UI is already running on this workstation (pid ${pid}, started by ${caller} at $(ps -o lstart= -p "${pid}"))." >&2
+        echo "    Use '${PROGRAM_NAME} --tui' for a terminal session, or '${PROGRAM_NAME} --stop' to stop it." >&2
+    elif gui_port_busy; then
+        echo "${PROGRAM_NAME}: port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session." >&2
+        echo "    Use '${PROGRAM_NAME} --tui' for a terminal session." >&2
+    else
+        return 0
+    fi
+    exit 75
+}
+
+# stop_gui USER
+#   End the running web UI the way Ctrl-C ends it: INT, then TERM if needed, to
+#   the process group of the session, which sudo made with bla's own pid as its
+#   leader. Never the group of whatever holds the port: with slirp4netns that is
+#   the forwarder, which is not in the session's group and is not the session.
+#   Done when the leader is gone and the port is free, not before. The leader
+#   is checked again before each signal: once it is gone its pid may belong to
+#   another process, so nothing more is sent. What is left is the moment between
+#   that check and the kill, which bash cannot close (it has no pidfd); it needs
+#   the whole group gone and the pid reused within microseconds.
+stop_gui() {
+    local session pid caller sig start
+    session="$(gui_session)" || {
+        if gui_port_busy; then
+            die "port ${GUI_PORT} is in use by a program that is not a ${PROGRAM_NAME} session; it cannot be stopped from here"
+        fi
+        echo "${PROGRAM_NAME}: no web UI is running."
+        return 0
+    }
+    read -r pid caller start <<< "${session}"
+    leads() { [[ "$(proc_start "${pid}")" == "${start}" && "$(ps -o pgid= -p "${pid}" | tr -d ' ')" == "${pid}" ]]; }
+    leads || die "pid ${pid} does not lead its process group; not signalling it"
+    logger -t "${PROGRAM_NAME}" -p auth.notice \
+        "agent stop: user=$1 host=$(uname -n) pid=${pid} started_by=${caller}"
+    for sig in INT TERM; do
+        leads || die "the session leader (pid ${pid}) has exited but the port is still held; not signalling anything else"
+        kill "-${sig}" -- "-${pid}" 2> /dev/null || true
+        for _ in {1..10}; do
+            sleep 0.5
+            if ! kill -0 "${pid}" 2> /dev/null && ! gui_port_busy; then
+                echo "${PROGRAM_NAME}: the web UI is stopped."
+                return 0
+            fi
+        done
+    done
+    die "the web UI is still running 10 seconds after INT and TERM (pid ${pid})"
 }
 
 # ensure_agent_dir HOME
@@ -453,20 +570,22 @@ say_tiled_state() {
 
 usage() {
     cat << EOF
-Usage: ${PROGRAM_NAME} [-c | --continue] [-g | --gui] [agent]
+Usage: ${PROGRAM_NAME} [-c | --continue] [-g | --gui | -t | --tui] [${AGENT}]
+       ${PROGRAM_NAME} --stop
        ${PROGRAM_NAME} tiled-login | tiled-status | tiled-logout
 
-Start a beamline coding agent in its sandbox. It may write only in your agent
+Start the ${AGENT} coding agent in its sandbox. It may write only in your agent
 directory, and reaches the AI gateway and the read-only NSLS-II APIs with the
 credentials this host keeps. Where the host has a push token, it can also push
 to this beamline's profile collection repository on GitHub.
 
-Agents (${DEFAULT_AGENT} when none is named):
-$(printf '  %s\n' "${!AGENT_WRAPPERS[@]}" | sort)
-
 -c, --continue  Open the last conversation instead of a new one.
--g, --gui       Run opencode2 as a web UI and open it in a Chrome app window on
-                this desktop. Its history is separate from the terminal's.
+-g, --gui       Run ${AGENT} as a web UI and open it in a Chrome app window on
+                this desktop. Its history is separate from the terminal's. This
+                is the default when DISPLAY is a display of this workstation
+                (not one forwarded over ssh) and --continue is not given.
+-t, --tui       Run ${AGENT} in this terminal, even on a desktop.
+--stop          Stop the web UI. Only one runs on a workstation at a time.
 
 No other options are accepted.
 
@@ -483,11 +602,13 @@ main() {
     # into the agent's own fixed --continue here; nothing the caller types is
     # passed on.
     local -a args=() tool_args=()
-    local arg gui=0 gui_pw="" ui=""
+    local arg gui=0 tui=0 stop=0 gui_pw="" ui=""
     for arg in "$@"; do
         case "${arg}" in
             -c | --continue) tool_args=(--continue) ;;
             -g | --gui) gui=1 ;;
+            -t | --tui) tui=1 ;;
+            --stop) stop=1 ;;
             *) args+=("${arg}") ;;
         esac
     done
@@ -506,23 +627,24 @@ main() {
     # setup: they start no agent and create nothing.
     case "${1:-}" in
         tiled-login | tiled-status | tiled-logout)
-            [[ $# -eq 1 && "${gui}" -eq 0 && ${#tool_args[@]} -eq 0 ]] ||
+            [[ $# -eq 1 && "${gui}" -eq 0 && "${tui}" -eq 0 && "${stop}" -eq 0 && ${#tool_args[@]} -eq 0 ]] ||
                 die "${1} takes no other arguments or options"
             tiled_command "${1#tiled-}"
             ;;
     esac
 
-    local agent="${1:-${DEFAULT_AGENT}}"
+    local agent="${1:-${AGENT}}"
 
     # All argument checking before anything is created, so a typo does not
     # leave a directory behind. Named first, or an option in the agent's place
     # is reported as a stray argument instead of an unknown agent.
-    local wrapper="${AGENT_WRAPPERS[${agent}]:-}"
-    [[ -n "${wrapper}" ]] ||
-        die "unknown agent '${agent}'. Known agents: $(echo "${!AGENT_WRAPPERS[@]}" | tr ' ' '\n' | sort | tr '\n' ' ')"
+    [[ "${agent}" == "${AGENT}" ]] || die "unknown agent '${agent}': ${PROGRAM_NAME} runs ${AGENT} only"
     [[ $# -le 1 ]] || die "no options are accepted after the agent name (got: ${*:2})"
+    if ((stop)); then
+        ((gui + tui == 0 && ${#tool_args[@]} == 0 && $# == 0)) || die "--stop cannot be combined with other options or an agent name"
+    fi
+    ((gui + tui < 2)) || die "--gui and --tui cannot be combined"
     if ((gui)); then
-        [[ "${agent}" == opencode2 ]] || die "--gui works with opencode2 only"
         ((${#tool_args[@]} == 0)) || die "--gui cannot be combined with --continue: the web UI lists earlier conversations"
     fi
 
@@ -531,7 +653,17 @@ main() {
     # the agent account cannot create it there. Then re-run as the agent.
     if [[ "$(id -un)" != "${AGENT_ACCOUNT}" ]]; then
         [[ "$(id -un)" != root ]] || die "refusing to run for root"
+        ((!stop)) || exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --stop
         [[ "${gui}" -eq 0 || -n "${DISPLAY:-}" ]] || die "--gui needs a desktop session: DISPLAY is not set"
+        # The default, decided here only: sudo may keep DISPLAY, so the agent
+        # side is always told which one to start.
+        if ((!gui && !tui)) && local_display; then
+            if ((${#tool_args[@]})); then
+                echo "${PROGRAM_NAME}: --continue opens the terminal agent; the web UI lists earlier conversations itself." >&2
+            else
+                gui=1
+            fi
+        fi
         ensure_agent_dir "${HOME}" "$(id -un)"
         check_profile_collection "${HOME}"
         share_profile_collection "${HOME}" "$(id -un)"
@@ -541,7 +673,11 @@ main() {
             # environment, and a command line is visible to other users.
             gui_pw="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             open_gui_when_ready "${gui_pw}" > /dev/null 2>&1 < /dev/null &
-            exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --gui "${agent}" <<< "${gui_pw}"
+            local helper=$! rc=0
+            sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" --gui "${agent}" <<< "${gui_pw}" || rc=$?
+            # 75: a web UI already runs, so the helper would only wait a minute.
+            ((rc != 75)) || kill "${helper}" 2> /dev/null || true
+            exit "${rc}"
         fi
         exec sudo -u "${AGENT_ACCOUNT}" "${SCRIPT_PATH}" ${tool_args[@]+"${tool_args[@]}"} "${agent}"
     fi
@@ -552,9 +688,12 @@ main() {
     fi
 
     # The bw* launchers run this too; running it before the audit line keeps a
-    # refused account out of the log and away from the key.
+    # refused account out of the log.
     if [[ -f "${ACCOUNT_CHECK}" && -x "${ACCOUNT_CHECK}" ]]; then
         "${ACCOUNT_CHECK}" || exit $?
+    fi
+    if ((gui)); then
+        refuse_if_gui_running
     fi
 
     # Not a permission check: the agent account is already here. SUDO_USER is
@@ -565,6 +704,11 @@ main() {
     local user="${SUDO_USER:-}"
     [[ -n "${user}" ]] || die "cannot tell whose home to mount: run ${PROGRAM_NAME} from the account you logged in with, not as ${AGENT_ACCOUNT}"
     [[ "${user}" != root ]] || die "refusing to run for root"
+
+    if ((stop)); then
+        stop_gui "${user}"
+        exit 0
+    fi
 
     local home
     home="$(getent passwd "${user}" | cut -d: -f6)"
@@ -589,15 +733,6 @@ main() {
     agent_home="$(session_home "${user}" "${AGENT_HOME_BASE}")" ||
         die "cannot create a session home for '${user}'"
 
-    # Passed in the environment because that is how the wrappers take it; the
-    # file itself is never mounted. Readability is checked first, or bash
-    # prints its own error about the path before ours.
-    local key
-    [[ -r "${AIFAPIM_KEY_PATH}" ]] ||
-        die "cannot read the AI gateway key '${AIFAPIM_KEY_PATH}': is the n2c_agent role deployed on this host?"
-    key="$(< "${AIFAPIM_KEY_PATH}")"
-    [[ -n "${key}" ]] || die "the AI gateway key '${AIFAPIM_KEY_PATH}' is empty"
-
     # Audit before anything runs: no log line, no agent.
     logger -t "${PROGRAM_NAME}" -p auth.notice \
         "agent start: user=${user} host=$(uname -n) agent=${agent} dir=${agent_dir}${ui}"
@@ -611,11 +746,9 @@ main() {
         [[ -n "${gateway}" ]] || die "'${AIFAPIM_HOST_PATH}' is empty"
     fi
     export AIFAPIM_HOST="${gateway}"
-    export AIFAPIM_API_KEY="${key}"
-    # bwclaude signs in with a mounted aifapim token alone, and the gateway
-    # refuses the app-only token of this account on that route: use the key.
-    export N2C_GATEWAY=off
-    # The gateway wants an Entra token as well as the key. The path, not the
+    # Token only, whatever the environment held: a key would be sent next to it.
+    unset AIFAPIM_API_KEY N2C_GATEWAY
+    # The gateway wants an Entra token and nothing else. The path, not the
     # token: the file is mounted by --n2c-token and the wrapper's plugin reads
     # it, so a token minted mid-session is picked up without a restart.
     export AIFAPIM_TOKEN_FILE="${AGENT_CREDS_DIR}/aifapim/token"
@@ -644,11 +777,12 @@ main() {
     fi
 
     if ((gui)); then
+        record_gui_session "${caller_dir}"
         export BWOPENCODE2_SERVE_PASSWORD="${gui_pw}" BWOPENCODE2_SERVE_PORTS="${GUI_PORT}-${GUI_PORT}"
         mounts+=(--serve-headless --serve-port "${GUI_PORT}")
     fi
 
-    exec "${SCRIPT_DIR}/${wrapper}" "${mounts[@]}" ${tool_args[@]+"${tool_args[@]}"}
+    exec "${SCRIPT_DIR}/${AGENT_WRAPPER}" "${mounts[@]}" ${tool_args[@]+"${tool_args[@]}"}
 }
 
 # Run only when executed, so the tests can source this file for its functions.
