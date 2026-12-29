@@ -1855,24 +1855,26 @@ build_persistent_dotdir() {
 build_opencode2_config_mount() {
     [[ ${#OC2_CONFIG_BINDS[@]} -gt 0 || ${#OC2_CONFIG_FILE_NAMES[@]} -gt 0 ]] || return 0
 
-    local _i _real _parent _hash _name _root="${OC2_CONFIG_DIR%/*}/.bw-config-src"
+    local _i _real _parent _hash _name _dest _root="${OC2_CONFIG_DIR%/*}/.bw-config-src"
     local -A _views=()
     local -a _links=() _file_binds=()
     for ((_i = 0; _i < ${#OC2_CONFIG_FILE_NAMES[@]}; _i++)); do
         _real="${OC2_CONFIG_FILE_SRCS[${_i}]}"
         _name="${OC2_CONFIG_FILE_NAMES[${_i}]}"
         _parent="${_real%/*}"
-        # A symlink cannot replace a path that already exists, which a
-        # config directory inside the working tree might (a file bind can).
-        if [[ "${OC2_CONFIG_DIR}/${_name}" != "${_BIND_DIR}"/* ]] &&
+        _dest="${OC2_CONFIG_DIR}/${_name}"
+        # A symlink, unlike a bind, cannot go where something already is:
+        # another mount, a --ro-path or --rw-path of that very file, or a
+        # file of the working tree (the config directory may be inside it).
+        if _config_link_fits "${_dest}" &&
             _config_dir_is_plain_workdir_tree "${_parent}" && ! _bwrap_bind_blocked "${_parent}"; then
             if [[ -z "${_views["${_parent}"]:-}" ]]; then
                 _hash="$(printf '%s' "${_parent}" | sha256sum)"
                 _views["${_parent}"]="${_root}/${_hash:0:16}"
             fi
-            _links+=(--symlink "${_views["${_parent}"]}/${_real##*/}" "${OC2_CONFIG_DIR}/${_name}")
+            _links+=(--symlink "${_views["${_parent}"]}/${_real##*/}" "${_dest}")
         else
-            _file_binds+=(--ro-bind "${_real}" "${OC2_CONFIG_DIR}/${_name}")
+            _file_binds+=(--ro-bind "${_real}" "${_dest}")
         fi
     done
 
@@ -1888,6 +1890,24 @@ build_opencode2_config_mount() {
         done
         BWRAP_ARGS+=("${_links[@]}")
     fi
+}
+
+# _config_link_fits DEST
+#   Return 0 when a symlink can be made at DEST (a config file's place in the
+#   sandbox): DEST is not, and has nothing below it that is, the destination of
+#   a mount made so far, is not a --ro-path or --rw-path, and, written without
+#   "..", is not in the working tree.
+_config_link_fits() {
+    local _dest="$1" _norm _x
+    _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
+    [[ -n "${_norm}" ]] || return 1
+    ! _bwrap_dest_in_args "${_dest}" || return 1
+    ! _bwrap_dest_in_args "${_norm}" || return 1
+    [[ "${_dest}" != "${_BIND_DIR}"/* && "${_norm}" != "${_BIND_DIR}"/* ]] || return 1
+    for _x in "${EXTRA_RO_PATHS[@]+"${EXTRA_RO_PATHS[@]}"}" "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+        [[ "$(readlink -m -- "${_x}" 2> /dev/null || true)" != "${_norm}" ]] || return 1
+    done
+    return 0
 }
 
 # _config_dir_is_plain_workdir_tree DIR

@@ -139,6 +139,35 @@ check 'without a file in the working tree no view is made' lacks "${CMD}" "${VIE
 check '... and the files are mounted as before' \
     contains "${CMD}" "--ro-bind ${T}/outside/other.json ${SANDBOX_CONF}/opencode.json"
 
+# ── where a symlink cannot go ────────────────────────────────────────────
+
+# fits SETUP DEST: run _config_link_fits for DEST in a shell that has sourced
+# the launcher, with the working-directory mount at /w, after SETUP.
+fits_rc() {
+    bash -c 'source "$1/bin/bwopencode2"; set +eu; _BIND_DIR=/w; eval "$2"; _config_link_fits "$3"' \
+        sh "${ROOT}" "$1" "$2" > /dev/null 2>&1
+}
+# Status 0 is a yes and 1 the function's no; a missing function is neither.
+fits() { fits_rc "$@"; }
+not_fits() {
+    local _rc=0
+    fits_rc "$@" || _rc=$?
+    [[ "${_rc}" -eq 1 ]]
+}
+check 'a free place fits a symlink' fits ':' /h/.config/opencode/y.json
+check 'a place that is already a mount destination does not' \
+    not_fits 'BWRAP_ARGS=(--ro-bind /a /h/.config/opencode/x.json)' /h/.config/opencode/x.json
+check 'a place with a mount below it does not' \
+    not_fits 'BWRAP_ARGS=(--tmpfs /h/.config/opencode/x.json/sub)' /h/.config/opencode/x.json
+check 'a place in the working tree does not' not_fits ':' /w/c/opencode/y.json
+check 'a place in the working tree written with ".." does not' not_fits ':' /h/../w/c/y.json
+check 'a place that is a --ro-path does not' \
+    not_fits 'EXTRA_RO_PATHS=(/h/.config/opencode/z.json)' /h/.config/opencode/z.json
+check 'a place that is a --rw-path does not' \
+    not_fits 'EXTRA_RW_PATHS=(/h/.config/opencode/z.json)' /h/.config/opencode/z.json
+check 'a --ro-path of another file does not matter' \
+    fits 'EXTRA_RO_PATHS=(/h/.config/opencode/other.json)' /h/.config/opencode/z.json
+
 # ── the mounts themselves ────────────────────────────────────────────────
 
 if ! (cd "${T}" && /usr/bin/bwrap --ro-bind / / --dev /dev true) > /dev/null 2>&1; then

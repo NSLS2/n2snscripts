@@ -1478,8 +1478,10 @@ time, so a replaced file is picked up at once.
 - The view is used only when the directory shows exactly what the host has: it
   is **below** the working-directory mount (not the mount's own root), nothing is
   mounted inside it, no directory above it is one the launcher replaces (for
-  example the `.opencode` directory), the link's own place is not in the
-  working tree, and the directory is not a blocked location. Otherwise the file is
+  example the `.opencode` directory), the link's own place is free (not the
+  destination of another mount, not a `--ro-path` or `--rw-path`, not in the working
+  tree, also when written with `..`), and the directory is not a blocked
+  location. Otherwise the file is
   mounted by itself, as before, and a replacement on the host still needs a
   restart of the sandbox. In particular a sandbox started inside one repository
   does not show a dotfiles repository elsewhere, so it keeps the per-file mounts.
