@@ -140,6 +140,23 @@ check 'without a file in the working tree no view is made' lacks "${CMD}" "${VIE
 check '... and the files are mounted as before' \
     contains "${CMD}" "--ro-bind ${T}/outside/other.json ${SANDBOX_CONF}/opencode.json"
 
+# ── a link on the host at the config file's place in the sandbox ─────────
+
+# On the host ~/.config/opencode/opencode.json can be a dotfiles link into the
+# working tree (the OpenCode 1 config).  The sandbox's config directory is
+# fresh, so that link is not there: the place must not be resolved through it.
+mkdir -p "${SANDBOX_CONF}"
+echo '{}' > "${WORK}/v1.json"
+ln -s "${WORK}/v1.json" "${SANDBOX_CONF}/opencode.json"
+ln -sf "${DOTS}/opencode.json" "${CONF}/opencode.json"
+run
+CMD_HL="$(flat "${OUT}")"
+check 'a link on the host at the place does not stop the view' \
+    contains "${CMD_HL}" "--symlink ${HASH_DIR}/opencode.json ${SANDBOX_CONF}/opencode.json"
+check '... and the file is not mounted by itself' lacks "${CMD_HL}" "--ro-bind ${DOTS}/opencode.json"
+rm -rf "${SANDBOX_CONF}" "${WORK}/v1.json"
+ln -sf "${T}/outside/other.json" "${CONF}/opencode.json"
+
 # ── a mount made after the config mount is seen ──────────────────────────
 
 # The view is decided once every other mount is known: a --ro-path of
