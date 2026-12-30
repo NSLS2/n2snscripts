@@ -1889,9 +1889,11 @@ build_opencode2_config_files() {
         # its directory) wins over the config mount, as it always did: the
         # file is left out, and neither a link nor a bind is made inside a
         # host directory the sandbox was given on purpose.
-        # Compared as written and with ".." and "//" resolved: a mount's
-        # destination is canonical, the config directory may not be.
-        _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
+        # Compared as written and with ".." and "//" resolved, but without
+        # following symlinks: the place is in the sandbox's own config
+        # directory, where a link that exists on the host (the OpenCode 1
+        # config, a dotfiles link into the working tree) does not exist.
+        _norm="$(realpath -ms -- "${_dest}" 2> /dev/null || true)"
         ! _config_mounted_over "${_dest}" || continue
         [[ -z "${_norm}" ]] || ! _config_mounted_over "${_norm}" || continue
         # A symlink, unlike a bind, cannot go where something already is:
@@ -1972,13 +1974,13 @@ _config_dest_at_or_below() {
 #   "..", is not in the working tree.
 _config_link_fits() {
     local _dest="$1" _norm _x
-    _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
+    _norm="$(realpath -ms -- "${_dest}" 2> /dev/null || true)"
     [[ -n "${_norm}" ]] || return 1
     ! _config_dest_at_or_below "${_dest}" || return 1
     ! _config_dest_at_or_below "${_norm}" || return 1
     [[ "${_dest}" != "${_BIND_DIR}"/* && "${_norm}" != "${_BIND_DIR}"/* ]] || return 1
     for _x in "${EXTRA_RO_PATHS[@]+"${EXTRA_RO_PATHS[@]}"}" "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
-        [[ "$(readlink -m -- "${_x}" 2> /dev/null || true)" != "${_norm}" ]] || return 1
+        [[ "$(realpath -ms -- "${_x}" 2> /dev/null || true)" != "${_norm}" ]] || return 1
     done
     return 0
 }
