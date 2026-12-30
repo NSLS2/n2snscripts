@@ -227,6 +227,11 @@ source "${SCRIPT_DIR}/../lib/bwrap_sandbox_lib.sh"
 
 FORWARD_GH_TOKENS=0
 OC2_CONFIG_BINDS=()
+# Config entries that are regular files: name in the config directory, and the
+# canonical file behind it (see build_opencode2_config_files).
+OC2_CONFIG_FILE_NAMES=()
+OC2_CONFIG_FILE_SRCS=()
+OC2_CONFIG_MOUNT_MARK=0
 
 # --instructions files, as given (resolved and checked as --ro-path).
 INSTRUCTION_FILES=()
@@ -1021,10 +1026,11 @@ if [[ $ready -eq 1 ]]; then
     announce first
     # Enter asks for a new link.  The server was started as a background job, so
     # it has no stdin and cannot take the key.  Without a terminal, or at end of
-    # input, stop listening for it: the loop must not spin.
+    # input, stop listening for it: the loop must not spin.  (Some bash versions
+    # print "read error: Input/output error" when the terminal is closed.)
     if [[ -t 0 ]]; then
         while ((!stop)) && kill -0 "$srv" 2> /dev/null; do
-            if IFS= read -r -t 1 _; then
+            if IFS= read -r -t 1 _ 2> /dev/null; then
                 pair
                 announce again
             elif (($? <= 128)); then
@@ -1696,8 +1702,11 @@ guard_opencode2_db() {
 # Resolve opencode2 config symlinks.
 # We resolve each entry in the host config directory (OC2_CONFIG_SRC,
 # ~/.config/opencode2/opencode/) so that symlinks pointing outside (e.g. into
-# a dotfiles repo) are followed, and we bind the real file at the expected path
-# under OC2_CONFIG_DIR, the standard location inside the sandbox.  This avoids exposing the dotfiles tree inside the sandbox.
+# a dotfiles repo) are followed.  A directory is bound at the expected path
+# under OC2_CONFIG_DIR, the standard location inside the sandbox; a regular
+# file is mounted by build_opencode2_config_files, by itself or, when it is in
+# the working tree, through a read-only view of its directory.  Either way the
+# dotfiles tree is not exposed beyond what the sandbox shows already.
 #
 # Every path is canonicalized with realpath (readlink -f) and the canonical
 # result is passed through _check_path_safe before being added to
@@ -1708,6 +1717,8 @@ guard_opencode2_db() {
 # the unresolved name alone would hide the real target.
 resolve_config_symlinks() {
     OC2_CONFIG_BINDS=()
+    OC2_CONFIG_FILE_NAMES=()
+    OC2_CONFIG_FILE_SRCS=()
     [[ -d "${OC2_CONFIG_SRC}" ]] || return 0
 
     # The config directory itself may be (or sit under) a symlink.
@@ -1729,7 +1740,14 @@ resolve_config_symlinks() {
         esac
         _bwrap_canonicalize_safe "${entry}" "opencode2 config entry '${entry}'"
         local_resolved="${_BWRAP_CANON}"
-        OC2_CONFIG_BINDS+=("--ro-bind" "${local_resolved}" "${OC2_CONFIG_DIR}/${entry##*/}")
+        if [[ -f "${local_resolved}" ]]; then
+            # Mounted by build_opencode2_config_files, which knows what the
+            # sandbox shows by then.
+            OC2_CONFIG_FILE_NAMES+=("${entry##*/}")
+            OC2_CONFIG_FILE_SRCS+=("${local_resolved}")
+        else
+            OC2_CONFIG_BINDS+=("--ro-bind" "${local_resolved}" "${OC2_CONFIG_DIR}/${entry##*/}")
+        fi
     done
 }
 
@@ -1827,13 +1845,160 @@ build_persistent_dotdir() {
 }
 
 # ── OpenCode 2 config (read-only, symlinks resolved) ─────────────
+# The directory entries of the host config directory are mounted here, early,
+# so the authoring mounts after them find the config directory.  The files are
+# mounted by build_opencode2_config_files, once every other mount is known.
 build_opencode2_config_mount() {
-    if [[ ${#OC2_CONFIG_BINDS[@]} -gt 0 ]]; then
+    if [[ ${#OC2_CONFIG_BINDS[@]} -gt 0 || ${#OC2_CONFIG_FILE_NAMES[@]} -gt 0 ]]; then
         BWRAP_ARGS+=(
             --dir "${OC2_CONFIG_DIR}"
-            "${OC2_CONFIG_BINDS[@]}"
+            ${OC2_CONFIG_BINDS[@]+"${OC2_CONFIG_BINDS[@]}"}
         )
     fi
+    # Mounts made after this point come after the config mounts, as they did
+    # when everything was mounted here, and so win over them.
+    OC2_CONFIG_MOUNT_MARK="${#BWRAP_ARGS[@]}"
+}
+
+# A file mounted by itself follows the file, not its name: when the host
+# replaces it (a git checkout or commit, an editor that renames), a running
+# sandbox keeps a mount of a file that no longer exists (ESTALE on NFS) and
+# OpenCode cannot read its config.  So a config file whose directory the
+# working-directory mount already shows, unchanged, is reached through a
+# read-only mount of that directory and a symlink, which finds the file by
+# name.  The directory is not new to the sandbox (it is part of the working
+# tree), only a second, read-only view of it.  Any other config file is
+# mounted by itself as before.
+#
+# This runs after build_extra_path_mounts, so what the sandbox shows of the
+# directory is known: a later mount that could hide something in it would be
+# missed.  Only the read-only pin of the pixi home, the sandbox context file,
+# the environment and the binary masks come after it.
+build_opencode2_config_files() {
+    [[ ${#OC2_CONFIG_FILE_NAMES[@]} -gt 0 ]] || return 0
+
+    local _i _real _parent _hash _name _dest _norm _root="${OC2_CONFIG_DIR%/*}/.bw-config-src"
+    local -A _views=()
+    local -a _links=() _file_binds=()
+    for ((_i = 0; _i < ${#OC2_CONFIG_FILE_NAMES[@]}; _i++)); do
+        _real="${OC2_CONFIG_FILE_SRCS[${_i}]}"
+        _name="${OC2_CONFIG_FILE_NAMES[${_i}]}"
+        _parent="${_real%/*}"
+        _dest="${OC2_CONFIG_DIR}/${_name}"
+        # A later mount that covers the place (a --rw-path of the file or of
+        # its directory) wins over the config mount, as it always did: the
+        # file is left out, and neither a link nor a bind is made inside a
+        # host directory the sandbox was given on purpose.
+        # Compared as written and with ".." and "//" resolved: a mount's
+        # destination is canonical, the config directory may not be.
+        _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
+        ! _config_mounted_over "${_dest}" || continue
+        [[ -z "${_norm}" ]] || ! _config_mounted_over "${_norm}" || continue
+        # A symlink, unlike a bind, cannot go where something already is:
+        # another mount, a --ro-path or --rw-path of that very file, or a
+        # file of the working tree (the config directory may be inside it).
+        if _config_link_fits "${_dest}" &&
+            _config_dir_is_plain_workdir_tree "${_parent}" && ! _bwrap_bind_blocked "${_parent}"; then
+            if [[ -z "${_views["${_parent}"]:-}" ]]; then
+                _hash="$(printf '%s' "${_parent}" | sha256sum)"
+                _views["${_parent}"]="${_root}/${_hash:0:16}"
+            fi
+            _links+=(--symlink "${_views["${_parent}"]}/${_real##*/}" "${_dest}")
+        else
+            _file_binds+=(--ro-bind "${_real}" "${_dest}")
+        fi
+    done
+
+    BWRAP_ARGS+=(--dir "${OC2_CONFIG_DIR}" ${_file_binds[@]+"${_file_binds[@]}"})
+    if [[ ${#_views[@]} -gt 0 ]]; then
+        BWRAP_ARGS+=(--dir "${_root}")
+        for _parent in "${!_views[@]}"; do
+            BWRAP_ARGS+=(--ro-bind "${_parent}" "${_views["${_parent}"]}")
+        done
+        BWRAP_ARGS+=("${_links[@]}")
+    fi
+}
+
+# _config_mounted_over PATH
+#   Return 0 when a mount made since build_opencode2_config_mount replaces what
+#   is at PATH: its destination is PATH or a directory above it.  A --dir
+#   replaces nothing, so it does not count.
+_config_mounted_over() {
+    local _p="$1" _i="${OC2_CONFIG_MOUNT_MARK}" _flag _dest
+    while [[ ${_i} -lt ${#BWRAP_ARGS[@]} ]]; do
+        _flag="${BWRAP_ARGS[${_i}]}"
+        _bwrap_flag_arity "${_flag}"
+        case "${_flag}" in
+            --bind | --bind-try | --ro-bind | --ro-bind-try | --dev-bind | --dev-bind-try | \
+                --symlink | --file | --bind-data | --ro-bind-data | --tmpfs | --proc | --dev)
+                _dest="${BWRAP_ARGS[$((_i + _BWRAP_FLAG_ARITY))]:-}"
+                [[ -z "${_dest}" || ("${_p}" != "${_dest}" && "${_p}" != "${_dest}"/*)   ]] || return 0
+                ;;
+        esac
+        _i=$((_i + 1 + _BWRAP_FLAG_ARITY))
+    done
+    return 1
+}
+
+# _config_dest_at_or_below PATH [exact]
+#   Return 0 when a mount made so far has its destination at PATH or below it
+#   (only at PATH with "exact").  Only destinations count: the source of a bind
+#   is a host path, and the same path shown in the sandbox is not touched by it.
+_config_dest_at_or_below() {
+    local _p="$1" _exact="${2:-}" _i=0 _flag _dest
+    while [[ ${_i} -lt ${#BWRAP_ARGS[@]} ]]; do
+        _flag="${BWRAP_ARGS[${_i}]}"
+        _bwrap_flag_arity "${_flag}"
+        _dest=""
+        case "${_flag}" in
+            --bind | --bind-try | --ro-bind | --ro-bind-try | --dev-bind | --dev-bind-try | \
+                --symlink | --file | --bind-data | --ro-bind-data | --dir | --tmpfs | --proc | --dev | --remount-ro)
+                _dest="${BWRAP_ARGS[$((_i + _BWRAP_FLAG_ARITY))]:-}"
+                ;;
+        esac
+        if [[ -n "${_dest}" ]]; then
+            [[ "${_dest}" != "${_p}" ]] || return 0
+            [[ -n "${_exact}" || "${_dest}" != "${_p}"/* ]] || return 0
+        fi
+        _i=$((_i + 1 + _BWRAP_FLAG_ARITY))
+    done
+    return 1
+}
+
+# _config_link_fits DEST
+#   Return 0 when a symlink can be made at DEST (a config file's place in the
+#   sandbox): DEST is not, and has nothing below it that is, the destination of
+#   a mount made so far, is not a --ro-path or --rw-path, and, written without
+#   "..", is not in the working tree.
+_config_link_fits() {
+    local _dest="$1" _norm _x
+    _norm="$(readlink -m -- "${_dest}" 2> /dev/null || true)"
+    [[ -n "${_norm}" ]] || return 1
+    ! _config_dest_at_or_below "${_dest}" || return 1
+    ! _config_dest_at_or_below "${_norm}" || return 1
+    [[ "${_dest}" != "${_BIND_DIR}"/* && "${_norm}" != "${_BIND_DIR}"/* ]] || return 1
+    for _x in "${EXTRA_RO_PATHS[@]+"${EXTRA_RO_PATHS[@]}"}" "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+        [[ "$(readlink -m -- "${_x}" 2> /dev/null || true)" != "${_norm}" ]] || return 1
+    done
+    return 0
+}
+
+# _config_dir_is_plain_workdir_tree DIR
+#   Return 0 when DIR is below the working-directory mount (_BIND_DIR) and the
+#   sandbox shows it as the host has it: nothing is mounted at or below DIR,
+#   and DIR is not inside a directory the launcher replaced (the tmpfs over a
+#   .opencode directory, for one).  Must run after the other mounts are made.
+_config_dir_is_plain_workdir_tree() {
+    local _d="$1"
+    [[ -n "${_BIND_DIR:-}" && "${_d}" == "${_BIND_DIR}"/* ]] || return 1
+    # Anything in DIR or at DIR; then only a replacement of a directory above.
+    ! _config_dest_at_or_below "${_d}" || return 1
+    _d="${_d%/*}"
+    while [[ "${_d}" != "${_BIND_DIR}" ]]; do
+        ! _config_dest_at_or_below "${_d}" exact || return 1
+        _d="${_d%/*}"
+    done
+    return 0
 }
 
 # ── OpenCode 2 data (read-write, whole directory) ────────────────
@@ -2123,6 +2288,7 @@ main() {
     build_dynamic_tool_mounts
     build_n2c_token_mounts
     build_extra_path_mounts
+    build_opencode2_config_files
 
     # Environment variables
     build_env_vars
