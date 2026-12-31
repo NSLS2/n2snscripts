@@ -410,5 +410,10 @@ run -- --serve-port 24705
 check '--serve-port without --serve or --serve-open is refused' rc_is 1
 check '... and says why' contains "${ERR}" '--serve-port needs --serve or --serve-open'
 
+run N2SN_ROUTER_URL=https://assistant.example.org -- --serve
+check 'N2SN_ROUTER_URL is passed into the sandbox' contains "${OUT}" 'N2SN_ROUTER_URL=https://assistant.example.org'
+run -- --serve
+check '... and nothing is set when it is not' lacks "${OUT}" 'N2SN_ROUTER_URL'
+
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
