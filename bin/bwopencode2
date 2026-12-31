@@ -2116,6 +2116,9 @@ build_opencode2_env() {
     # not the token; the file is mounted by --n2c-token aifapim. The plugin does nothing
     # unless this and AIFAPIM_HOST are both set.
     pass_through_if_set AIFAPIM_TOKEN_FILE
+    # The router address of the NSLS-II Assistant, for the assistant-info plugin (an origin, not a
+    # secret). The Assistant's server extension sets it; it is unset in every other session.
+    pass_through_if_set N2SN_ROUTER_URL
 
     local _key _allowed _name
     local -a _dropped=()

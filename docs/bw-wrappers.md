@@ -321,6 +321,12 @@ minutes, and does nothing unless both `AIFAPIM_HOST` and `AIFAPIM_TOKEN_FILE`
 are set. `bwopencode` does not forward the variable: OpenCode 1 does not load
 the plugin.
 
+`bwopencode2` also passes `N2SN_ROUTER_URL` (the address of the NSLS-II
+Assistant's router, not a secret) when it is set. The Assistant's server
+extension sets it, and the `assistant-info` plugin uses it to show the
+Server, Connections and Home buttons; sessions started any other way leave it
+unset and the plugin stays in its normal mode.
+
 `bla` sets no key and no `N2C_GATEWAY`: it runs `bwopencode2` only, and the
 gateway takes the account's app-only token alone.
 

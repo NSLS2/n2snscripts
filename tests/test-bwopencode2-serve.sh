@@ -65,7 +65,7 @@ run() {
     # independent of the host's /var/tmp, which a launch checks even in a dry run.
     OUT="$(cd "${T}/work" && env -u OPENCODE_PASSWORD -u OPENCODE_SERVER_PASSWORD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
-        -u OPENCODE2_DB_GUARD -u DISPLAY -u WAYLAND_DISPLAY \
+        -u OPENCODE2_DB_GUARD -u N2SN_ROUTER_URL -u DISPLAY -u WAYLAND_DISPLAY \
         -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME \
         HOME="${T}/home" PATH="${T}/bin:${PATH}" DISPLAY=:0 \
         BW_PKG_CACHE_DIR=none \
@@ -409,6 +409,11 @@ check '--serve-port works with --serve-open by itself' contains "${ERR}" ':24705
 run -- --serve-port 24705
 check '--serve-port without --serve or --serve-open is refused' rc_is 1
 check '... and says why' contains "${ERR}" '--serve-port needs --serve or --serve-open'
+
+run N2SN_ROUTER_URL=https://assistant.example.org -- --serve
+check 'N2SN_ROUTER_URL is passed into the sandbox' contains "${OUT}" 'N2SN_ROUTER_URL=https://assistant.example.org'
+run -- --serve
+check '... and nothing is set when it is not' lacks "${OUT}" 'N2SN_ROUTER_URL'
 
 printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]]
