@@ -65,7 +65,7 @@ run() {
     # independent of the host's /var/tmp, which a launch checks even in a dry run.
     OUT="$(cd "${T}/work" && env -u OPENCODE_PASSWORD -u OPENCODE_SERVER_PASSWORD \
         -u BWOPENCODE2_SERVE_PASSWORD -u BWOPENCODE2_SERVE_PORTS \
-        -u OPENCODE2_DB_GUARD -u DISPLAY -u WAYLAND_DISPLAY \
+        -u OPENCODE2_DB_GUARD -u N2SN_ROUTER_URL -u DISPLAY -u WAYLAND_DISPLAY \
         -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME \
         HOME="${T}/home" PATH="${T}/bin:${PATH}" DISPLAY=:0 \
         BW_PKG_CACHE_DIR=none \
