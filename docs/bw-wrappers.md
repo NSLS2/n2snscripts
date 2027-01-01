@@ -127,6 +127,7 @@ Every `bw*` wrapper accepts these options:
 | `--rw-path PATH` | Read-write mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
 | `--bwprofile NAME` | Start in the directory of profile `NAME`, mount its read-only and read-write paths and open its ports. See [Profiles](#profiles) |
 | `--n2c-token NAME` | Mount the N2C access token `NAME` read-only so skills in the sandbox can call NSLS-II APIs. May be repeated; `--n2c-token all` mounts every token present. Off by default. See [N2C access tokens](#n2c-access-tokens) |
+| `--n2c-passthrough NAME` | Like `--n2c-token`, but the token stays outside the sandbox: a helper on the host runs the skill scripts that need it. May be repeated, or `all`. `bwopencode2` only for now. See [N2C token passthrough](#n2c-token-passthrough) |
 | `--github-tokens` | Forward every `GH_TOKEN_*` environment variable into the sandbox so the agent can authenticate `gh`. Off by default. In `--dry-run` mode, token values are printed as `REDACTED`. Use per-command token selection inside the sandbox: `GH_TOKEN="$GH_TOKEN_NSLS2" gh pr list -R NSLS2/repo` |
 | `--no-sandbox-context` | Do not generate the [sandbox context file](#sandbox-context) that tells the agent what is mounted |
 | `--publish PORT[:SANDBOXPORT]` | Make a server in the sandbox reachable on the host at a per-user, per-session loopback address. May be repeated. See [Network](#network) |
@@ -329,6 +330,58 @@ unset and the plugin stays in its normal mode.
 
 `bla` sets no key and no `N2C_GATEWAY`: it runs `bwopencode2` only, and the
 gateway takes the account's app-only token alone.
+
+## N2C token passthrough
+
+`--n2c-token` puts the token file in the sandbox, so the agent can read it, copy it or call the service
+directly and skip the rules of the skill script. `--n2c-passthrough NAME` keeps the token out: a small helper
+(`lib/bwrap_passthrough.py`) runs on the host, outside the sandbox, and runs the skill script that needs the
+token in a second, smaller sandbox. The agent sees only what the script prints.
+
+```bash
+bwopencode2 --n2c-passthrough all --n2c-token slack
+```
+
+- **Only `bwopencode2` has the option so far.** The functions are in `lib/bwrap_sandbox_lib.sh`
+  (`add_n2c_passthrough`, `build_n2c_passthrough`), so another launcher needs the option and one call.
+- **A name given to both options stays mounted.** `--n2c-token all` leaves nothing to pass through (a
+  warning says so). `--n2c-passthrough all` is every token directory under the credentials directory that no
+  `--n2c-token` names.
+- **The sandbox gets one socket and one variable.** `N2SN_PASSTHROUGH` is the path of a unix socket, bound at the
+  same path. It sits in `$XDG_RUNTIME_DIR/nsls2/passthrough/session.PID/` (mode 0700, made by the launcher) and
+  is removed when the launcher's process has gone. The helper checks the peer's user id as well. Nothing is
+  started for `--dry-run`.
+- **The helper runs a script only if** it is under the deployed skills (`N2C_PASSTHROUGH_SKILLS`, default
+  `/etc/opencode/skills`, which the agent cannot write) and its skill is in the table
+  (`N2C_PASSTHROUGH_TABLE`, default `<skills>/_lib/passthrough.json`: `{"version": 1, "skills": {"loki-logs":
+  ["observability"]}}`; a `"skill/path/script.py"` key overrides its skill). The working directory must lie in a
+  directory the sandbox has read-write. Both variables are read on the host, so a test can point them at a
+  worktree; the agent cannot set them.
+- **The script's sandbox** has read-only system directories, the skills, the table's tokens for that skill
+  (read-only, and only those), the read-write directories of the agent's sandbox, a private `uv` cache and the
+  **host's network**. It has no home, no other token and no n2c session. Its environment is rebuilt from a short
+  list (proxy and locale variables only) and `uv` is told to read no configuration and no project, so a file
+  in the working directory cannot change what runs. One sandbox starts per run: about 8 ms for bubblewrap and
+  the script's own start-up, which is paid today as well.
+- **Runs are limited**: 8 at once, 600 seconds each, 16 MiB of output.
+- **Every run is logged** to the system log (tag `bwrap-passthrough`): session, script, exit status, seconds,
+  working directory, token names and the start of the arguments.
+- **`tokens`** asks the helper what it holds: for each token whether it is there, when the file changed, the
+  claims of an Entra token (`aud`, `scp`, `roles`, `upn`, `exp`, `iat`), the skills that use it and the number of
+  runs and failures with the last failure. Never a value.
+
+The client for tests is in the same file. In the sandbox:
+
+```bash
+python3 lib/bwrap_passthrough.py tokens
+python3 lib/bwrap_passthrough.py call mimir-metrics/scripts/mimir.py labels
+```
+
+Not done yet: the skills' library sending a script to the helper by itself when it finds no token file (the
+client above does it by hand), the table in the deployed skills, and the other launchers.
+
+Tests: `tests/test_passthrough.py` (the helper, real sandboxes with a fake `uv`) and
+`tests/test-n2c-passthrough.sh` (the launcher functions and a real helper start).
 
 ## Sandbox context
 

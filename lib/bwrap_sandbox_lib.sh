@@ -90,6 +90,9 @@ PASTA_ARGS=()
 # N2C access tokens requested with --n2c-token (names, or "all").
 # Populated by add_n2c_token; mounted by build_n2c_token_mounts.
 N2C_TOKENS=()
+# Token names requested with --n2c-passthrough (names, or "all").  Their tokens
+# are not mounted: build_n2c_passthrough starts a helper outside the sandbox.
+N2C_PASSTHROUGH=()
 # The token files build_n2c_token_mounts mounted (canonical paths).
 # shellcheck disable=SC2034  # read by the launchers (bwclaude)
 N2C_TOKEN_FILES=()
@@ -1726,6 +1729,19 @@ add_n2c_token() {
     N2C_TOKENS+=("${name}")
 }
 
+# add_n2c_passthrough NAME
+#   Record a --n2c-passthrough argument; NAME is "all" or a token name, as for
+#   --n2c-token.
+add_n2c_passthrough() {
+    local name="$1"
+    local name_re='^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+    if [[ ! "${name}" =~ ${name_re} ]]; then
+        echo "Error: --n2c-passthrough '${name}': expected 'all' or a token name (lowercase letters, digits and '-')." >&2
+        exit 1
+    fi
+    N2C_PASSTHROUGH+=("${name}")
+}
+
 # n2c_auto_gateway_token
 #   Ask for your own AI gateway token ("aifapim") without --n2c-token, when its
 #   file exists, unless N2C_GATEWAY=off.  Adds nothing and says nothing when
@@ -1970,6 +1986,116 @@ build_n2c_token_mounts() {
         [[ -n "${croot}" ]] || croot="${root}"
         SANDBOX_ENV+=("N2SN_CREDS_DIR=${croot}")
     fi
+}
+
+# build_n2c_passthrough
+#   Start the token passthrough helper (lib/bwrap_passthrough.py, see "N2C
+#   token passthrough" in docs/bw-wrappers.md) for the tokens requested with
+#   --n2c-passthrough, and give the sandbox its socket and N2SN_PASSTHROUGH.
+#   The tokens themselves are not mounted.  A name also given to --n2c-token
+#   stays mounted and is not passed through ("all" there means everything is
+#   mounted).  The helper runs outside the sandbox, one per launch, and exits
+#   when the launcher's process has gone.  Nothing is started for --dry-run.
+#
+#   Uses the host files N2C_PASSTHROUGH_SKILLS (default /etc/opencode/skills,
+#   the deployed copy that the agent cannot write) and N2C_PASSTHROUGH_TABLE
+#   (default <skills>/_lib/passthrough.json: which skill may use which token).
+#
+#   Must be called AFTER build_workdir_mount and build_extra_path_mounts: the
+#   read-write directories of the sandbox are the only working directories the
+#   helper accepts.
+build_n2c_passthrough() {
+    [[ -z "${N2C_PASSTHROUGH[*]+x}" ]] && return 0
+
+    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir
+    local -a names=() allow=() cmd=()
+    local -A mounted=() seen=()
+    for name in "${N2C_TOKENS[@]+"${N2C_TOKENS[@]}"}"; do
+        mounted["${name}"]=1
+    done
+    if [[ -n "${mounted[all]:-}" ]]; then
+        echo "Warning: --n2c-token all mounts every token, so --n2c-passthrough has nothing left to pass through." >&2
+        return 0
+    fi
+    for name in "${N2C_PASSTHROUGH[@]}"; do
+        if [[ "${name}" == "all" ]]; then
+            want_all=1
+        elif [[ -z "${mounted[${name}]:-}" && -z "${seen[${name}]:-}" ]]; then
+            seen["${name}"]=1
+            names+=("${name}")
+        fi
+    done
+
+    root="$(_n2c_creds_root)"
+    if [[ ! -e "${root}" && ! -L "${root}" ]]; then
+        echo "Warning: N2C credentials directory '${root}' does not exist; no tokens passed through. Run: n2c-token login" >&2
+        return 0
+    fi
+    _n2c_require_plain_path "${root}" "N2C credentials directory"
+    _n2c_require_sealed_ancestors "${root}" "the N2C credentials directory"
+    _n2c_require_private_dir "${root}" "N2C credentials directory"
+    if [[ ${want_all} -eq 1 ]]; then
+        for tdir in "${root}"/*/; do
+            [[ -d "${tdir}" && ! -L "${tdir%/}" ]] || continue
+            name="${tdir%/}"
+            name="${name##*/}"
+            [[ "${name}" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || continue
+            if [[ -z "${mounted[${name}]:-}" && -z "${seen[${name}]:-}" ]]; then
+                seen["${name}"]=1
+                names+=("${name}")
+            fi
+        done
+    fi
+    if [[ ${#names[@]} -eq 0 ]]; then
+        echo "Warning: --n2c-passthrough: no tokens to pass through (none found in '${root}', or all are mounted)." >&2
+        return 0
+    fi
+
+    skills="${N2C_PASSTHROUGH_SKILLS:-/etc/opencode/skills}"
+    table="${N2C_PASSTHROUGH_TABLE:-${skills}/_lib/passthrough.json}"
+    if [[ ! -d "${skills}" || ! -f "${table}" ]]; then
+        echo "Error: --n2c-passthrough needs the skills in '${skills}' and the table '${table}' (which skill uses which token); one of them is missing." >&2
+        exit 1
+    fi
+    py="$(_net_python)"
+    helper="${BASH_SOURCE[0]%/*}/bwrap_passthrough.py"
+    if [[ -z "${py}" || ! -f "${helper}" ]]; then
+        echo "Error: --n2c-passthrough needs python3 and ${helper}." >&2
+        exit 1
+    fi
+
+    base="$(_n2c_runtime_dir)/nsls2/passthrough"
+    sockdir="${base}/session.$$"
+    sock="${sockdir}/sock"
+    if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
+        mkdir -p -- "${base}" && chmod 0700 -- "${base}"
+        mkdir -m 0700 -- "${sockdir}" || {
+            echo "Error: cannot create ${sockdir}." >&2
+            exit 1
+        }
+        for dir in "${_BIND_DIR}" "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+            dir="$(readlink -f -- "${dir}" 2> /dev/null || true)"
+            [[ -d "${dir}" ]] && allow+=(--allow-dir "${dir}")
+        done
+        cmd=("${py}" -I -S "${helper}" serve --socket "${sock}" --parent "$$" --skills "${skills}" --table "${table}"
+            --creds "$(readlink -f -- "${root}")" --names "$(
+                IFS=,
+                echo "${names[*]}"
+            )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --ready-fd 3 "${allow[@]}")
+        exec {fd}< <(
+                     _net_hold_close_fds
+                                          exec setsid "${cmd[@]}" 3>&1 > /dev/null < /dev/null
+        )
+        IFS= read -r -t 30 ready <&"${fd}" || ready=""
+        exec {fd}<&-
+        if [[ "${ready}" != ready ]]; then
+            rm -rf -- "${sockdir}"
+            echo "Error: the token passthrough helper did not start (run it by hand: ${cmd[*]})." >&2
+            exit 1
+        fi
+    fi
+    BWRAP_ARGS+=(--bind "${sock}" "${sock}")
+    SANDBOX_ENV+=("N2SN_PASSTHROUGH=${sock}")
 }
 
 # verify_n2c_state_not_exposed

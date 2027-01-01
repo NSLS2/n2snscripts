@@ -1,0 +1,532 @@
+"""Tests for lib/bwrap_passthrough.py (the token passthrough helper).
+
+    python3 -m unittest discover -s tests -p 'test_*.py'
+
+No network and no real token: made-up tokens, a fake `uv` and fake skills. The runs that need bubblewrap are
+skipped where it cannot start a sandbox (inside another sandbox the host's resolv.conf, hosts and ld.so.cache
+cannot be bound again, so those runs drop them).
+"""
+
+import base64
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "lib"))
+import bwrap_passthrough as bp  # noqa: E402
+
+HELPER = os.path.join(HERE, "..", "lib", "bwrap_passthrough.py")
+GH = "ghu_made_up_github_token_0001"
+
+
+def jwt(**claims):
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return "eyJhbGciOiJub25lIn0.%s.c2ln" % body
+
+
+def bwrap_works():
+    if not shutil.which("bwrap"):
+        return False
+    probe = ["bwrap", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin"]
+    probe += ["--symlink", "usr/lib64", "/lib64", "--symlink", "usr/lib", "/lib", "--proc", "/proc", "/usr/bin/true"]
+    return subprocess.call(probe, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) == 0
+
+
+# A fake uv: `uv run [options] --script SCRIPT ARGS...` runs the script with the system Python.
+FAKE_UV = """#!/bin/sh
+while [ "$1" != "--script" ]; do shift; done
+shift
+exec /usr/bin/python3 "$@"
+"""
+
+# One script for every case: it prints what the sandbox looks like from inside.
+PROBE = """
+import json, os, sys
+creds = os.environ.get("N2SN_CREDS_DIR", "")
+out = {
+    "args": sys.argv[1:],
+    "cwd": os.getcwd(),
+    "env": sorted(os.environ),
+    "tokens": {},
+    "creds_listing": sorted(os.listdir(creds)) if creds and os.path.isdir(creds) else None,
+}
+for name in ("observability", "github"):
+    try:
+        with open(os.path.join(creds, name, "token")) as handle:
+            out["tokens"][name] = handle.read()
+    except OSError:
+        pass
+print(json.dumps(out))
+sys.stderr.write("to stderr\\n")
+sys.exit(int(os.environ.get("EXIT", "0")) or (3 if "fail" in sys.argv else 0))
+"""
+
+
+class Env(unittest.TestCase):
+    """A fake skills directory, credentials, a table and a Config, in a temporary directory."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.d = os.path.realpath(tmp.name)
+        self.skills = os.path.join(self.d, "skills")
+        self.work = os.path.join(self.d, "work")
+        self.creds = os.path.join(self.d, "creds")
+        for path in (self.work, os.path.join(self.skills, "demo", "scripts"), os.path.join(self.skills, "other")):
+            os.makedirs(path)
+        self.script = os.path.join(self.skills, "demo", "scripts", "probe.py")
+        with open(self.script, "w") as handle:
+            handle.write(PROBE)
+        with open(os.path.join(self.skills, "other", "x.py"), "w") as handle:
+            handle.write("print('x')\n")
+        self.uv = os.path.join(self.d, "uv")
+        with open(self.uv, "w") as handle:
+            handle.write(FAKE_UV)
+        os.chmod(self.uv, 0o755)
+        self.obs = jwt(aud="api://x", roles=["Logs.Read"], exp=4e9)
+        for name, text in (("observability", self.obs), ("github", GH)):
+            os.makedirs(os.path.join(self.creds, name))
+            with open(os.path.join(self.creds, name, "token"), "w") as handle:
+                handle.write(text)
+        self.table = os.path.join(self.d, "table.json")
+        self.write_table({"demo": ["observability"], "demo/scripts/other.py": ["github"]})
+
+    def write_table(self, skills):
+        with open(self.table, "w") as handle:
+            json.dump({"version": 1, "skills": skills}, handle)
+
+    def config(self, **over):
+        args = bp.parser().parse_args(
+            [
+                "serve",
+                "--socket",
+                os.path.join(self.d, "run", "sock"),
+                "--parent",
+                str(os.getpid()),
+                "--skills",
+                self.skills,
+                "--table",
+                self.table,
+                "--creds",
+                self.creds,
+                "--names",
+                over.pop("names", "observability,github"),
+                "--allow-dir",
+                self.work,
+                "--cache-dir",
+                os.path.join(self.d, "cache"),
+                "--uv",
+                self.uv,
+            ]
+        )
+        os.makedirs(args.cache_dir, exist_ok=True)
+        return bp.Config(args)
+
+
+class Claims(unittest.TestCase):
+    def test_an_entra_token_gives_its_few_claims_and_nothing_else(self):
+        token = jwt(
+            aud="api://x",
+            scp="openid User.Read",
+            roles=["Logs.Read", 5],
+            upn="u@example.com",
+            exp=4e9,
+            iat=3.9e9,
+            tid="t",
+            oid="o",
+        )
+        claims = bp.claims_of(token)
+        self.assertEqual(
+            claims,
+            {
+                "aud": "api://x",
+                "scp": ["openid", "User.Read"],
+                "roles": ["Logs.Read"],
+                "upn": "u@example.com",
+                "exp": 4e9,
+                "iat": 3.9e9,
+            },
+        )
+
+    def test_an_opaque_token_has_no_claims(self):
+        for text in (GH, "a.b", "a..c", "a.!!!.c", "xoxe.xoxp-1-abc"):
+            self.assertIsNone(bp.claims_of(text), text)
+
+    def test_planted_values_are_cleaned_or_dropped(self):
+        claims = bp.claims_of(jwt(upn="a\x1b[31mb", exp=1e30, iat=True, aud="x" * 500))
+        self.assertNotIn("\x1b", claims["upn"])
+        self.assertNotIn("exp", claims)
+        self.assertNotIn("iat", claims)
+        self.assertLessEqual(len(claims["aud"]), 120)
+
+
+class Tokens(Env):
+    def test_only_tokens_named_in_the_table_and_the_names_are_described(self):
+        cfg = self.config(names="observability")
+        self.assertEqual(set(bp.describe_tokens(cfg)["tokens"]), {"observability"})
+
+    def test_a_token_is_described_without_its_value(self):
+        reply = bp.describe_tokens(self.config())
+        self.assertTrue(reply["tokens"]["observability"]["present"])
+        self.assertEqual(reply["tokens"]["observability"]["claims"]["roles"], ["Logs.Read"])
+        self.assertEqual(reply["tokens"]["observability"]["skills"], ["demo"])
+        self.assertNotIn("claims", reply["tokens"]["github"])
+        text = json.dumps(reply)
+        self.assertNotIn(GH, text)
+        self.assertNotIn(self.obs, text)
+
+    def test_a_symlinked_or_missing_token_file_is_not_present(self):
+        path = os.path.join(self.creds, "github", "token")
+        os.remove(path)
+        self.assertFalse(bp.describe_tokens(self.config())["tokens"]["github"]["present"])
+        os.symlink(os.path.join(self.creds, "observability", "token"), path)
+        self.assertFalse(bp.describe_tokens(self.config())["tokens"]["github"]["present"])
+
+
+class Requests(Env):
+    def test_a_skill_outside_the_table_is_refused(self):
+        with self.assertRaises(bp.Refused):
+            bp.resolve_script(self.config(), "other/x.py")
+
+    def test_bad_script_names_are_refused(self):
+        cfg = self.config()
+        for rel in (
+            "demo",
+            "../etc/passwd",
+            "demo/../other/x.py",
+            "demo//x",
+            "/etc/passwd",
+            "demo/.hidden/../x",
+            "",
+            5,
+            "demo/a b",
+        ):
+            with self.subTest(rel=rel), self.assertRaises(bp.Refused):
+                bp.resolve_script(cfg, rel)
+
+    def test_a_symlink_out_of_the_skill_is_refused(self):
+        os.symlink(
+            os.path.join(self.skills, "other", "x.py"), os.path.join(self.skills, "demo", "scripts", "escape.py")
+        )
+        with self.assertRaises(bp.Refused):
+            bp.resolve_script(self.config(), "demo/scripts/escape.py")
+
+    def test_a_missing_script_is_refused(self):
+        with self.assertRaises(bp.Refused):
+            bp.resolve_script(self.config(), "demo/scripts/none.py")
+
+    def test_a_more_specific_table_entry_wins(self):
+        cfg = self.config()
+        self.assertEqual(bp.resolve_script(cfg, "demo/scripts/probe.py")[2], ["observability"])
+        with open(os.path.join(self.skills, "demo", "scripts", "other.py"), "w") as handle:
+            handle.write("")
+        self.assertEqual(bp.resolve_script(cfg, "demo/scripts/other.py")[2], ["github"])
+
+    def test_the_working_directory_must_be_inside_an_allowed_directory(self):
+        cfg = self.config()
+        sub = os.path.join(self.work, "sub")
+        os.makedirs(sub)
+        self.assertEqual(bp.resolve_cwd(cfg, sub), sub)
+        for cwd in (self.d, "/", "relative", os.path.join(self.work, "missing"), None):
+            with self.subTest(cwd=cwd), self.assertRaises(bp.Refused):
+                bp.resolve_cwd(cfg, cwd)
+
+    def test_a_symlink_out_of_the_allowed_directory_is_refused(self):
+        os.symlink(self.d, os.path.join(self.work, "up"))
+        with self.assertRaises(bp.Refused):
+            bp.resolve_cwd(self.config(), os.path.join(self.work, "up"))
+
+    def test_arguments_must_be_strings(self):
+        for args in ("labels", [1], ["a\0b"], ["x" * (bp.MAX_ARG + 1)], None):
+            with self.subTest(args=args), self.assertRaises(bp.Refused):
+                bp.resolve_args(args)
+        self.assertEqual(bp.resolve_args(["a", "--b"]), ["a", "--b"])
+
+    def test_unknown_ops_and_non_objects_are_refused_with_a_reason(self):
+        cfg = self.config()
+        for request in ({"op": "nope"}, [], "x", {"op": "run"}):
+            reply = bp.handle_request(cfg, request)
+            self.assertFalse(reply["ok"])
+            self.assertTrue(reply["error"])
+
+
+class Argv(Env):
+    def argv(self, tokens, environ=None):
+        cfg = self.config()
+        return bp.sandbox_argv(cfg, self.script, tokens, self.work, environ or {}), cfg
+
+    def pairs(self, argv, flag):
+        return [tuple(argv[i + 1 : i + 3]) for i, a in enumerate(argv) if a == flag]
+
+    def test_only_the_named_tokens_are_mounted_read_only(self):
+        argv, _ = self.argv(["observability"])
+        binds = self.pairs(argv, "--ro-bind")
+        self.assertIn(
+            (os.path.join(self.creds, "observability", "token"),) * 2,
+            binds,
+        )
+        self.assertNotIn(os.path.join(self.creds, "github", "token"), [b[0] for b in binds])
+        self.assertNotIn(self.creds, [b[0] for b in binds])
+
+    def test_no_token_means_no_credentials_directory(self):
+        argv, _ = self.argv([])
+        self.assertNotIn("N2SN_CREDS_DIR", argv)
+        self.assertNotIn(self.creds, argv)
+
+    def test_the_environment_is_rebuilt_from_a_short_list(self):
+        argv, cfg = self.argv(
+            ["observability"],
+            {
+                "GH_TOKEN": "x",
+                "GITHUB_TOKEN": "x",
+                "AIFAPIM_TOKEN_FILE": "x",
+                "PYTHONPATH": "/evil",
+                "UV_INDEX_URL": "http://evil",
+                "LANG": "C.UTF-8",
+                "HTTPS_PROXY": "http://proxy:3128",
+            },
+        )
+        self.assertIn("--clearenv", argv)
+        env = dict(self.pairs(argv, "--setenv"))
+        self.assertEqual(env["LANG"], "C.UTF-8")
+        self.assertEqual(env["HTTPS_PROXY"], "http://proxy:3128")
+        self.assertEqual(env["N2SN_CREDS_DIR"], self.creds)
+        self.assertEqual(env["BWRAP_SANDBOX"], bp.SANDBOX_NAME)
+        self.assertEqual(env["HOME"], "/tmp")
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "AIFAPIM_TOKEN_FILE", "PYTHONPATH", "UV_INDEX_URL"):
+            self.assertNotIn(name, env)
+
+    def test_the_network_is_the_hosts_and_the_process_is_isolated(self):
+        argv, _ = self.argv([])
+        for flag in ("--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"):
+            self.assertIn(flag, argv)
+        self.assertNotIn("--unshare-net", argv)
+        self.assertNotIn("--unshare-all", argv)
+
+    def test_uv_reads_no_configuration_and_no_project(self):
+        argv, cfg = self.argv([])
+        tail = argv[argv.index("--") + 1 :]
+        self.assertEqual(tail[:2], [os.path.realpath(self.uv), "run"])
+        for flag in ("--no-config", "--no-project", "--script"):
+            self.assertIn(flag, tail)
+        self.assertEqual(tail[tail.index("--python") + 1], bp.DEFAULT_PYTHON)
+        self.assertEqual(tail[-1], self.script)
+
+    def test_the_skills_are_read_only_and_the_allowed_directory_is_writable(self):
+        argv, cfg = self.argv([])
+        self.assertIn((self.skills, self.skills), self.pairs(argv, "--ro-bind"))
+        self.assertIn((self.work, self.work), self.pairs(argv, "--bind"))
+        self.assertNotIn((self.skills, self.skills), self.pairs(argv, "--bind"))
+
+    def test_home_and_the_n2c_state_are_not_mounted(self):
+        argv, _ = self.argv(["observability"])
+        mounted = [b[0] for flag in ("--bind", "--ro-bind") for b in self.pairs(argv, flag)]
+        self.assertNotIn(os.path.expanduser("~"), mounted)
+        self.assertFalse([m for m in mounted if "/n2c" in m])
+
+
+@unittest.skipUnless(bwrap_works(), "bubblewrap cannot start a sandbox here")
+class Runs(Env):
+    """Real sandboxes, with a fake uv."""
+
+    def setUp(self):
+        super().setUp()
+        # Inside another sandbox these three are bind mounts of deleted files and cannot be bound again.
+        patch = mock.patch.object(
+            bp, "ETC_FILES", tuple(f for f in bp.ETC_FILES if f not in ("resolv.conf", "hosts", "ld.so.cache"))
+        )
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.cfg = self.config()
+
+    def run_probe(self, *args, cwd=None, environ=None, script="demo/scripts/probe.py"):
+        request = {"op": "run", "script": script, "args": list(args), "cwd": cwd or self.work}
+        return bp.handle_request(self.cfg, request, environ or {"PATH": "/usr/bin:/bin"})
+
+    def test_the_script_sees_its_own_token_and_nothing_else(self):
+        reply = self.run_probe("a", "--b")
+        self.assertTrue(reply["ok"], reply)
+        self.assertEqual(reply["exit"], 0)
+        seen = json.loads(reply["stdout"])
+        self.assertEqual(seen["args"], ["a", "--b"])
+        self.assertEqual(seen["cwd"], self.work)
+        self.assertEqual(list(seen["tokens"]), ["observability"])
+        self.assertEqual(seen["creds_listing"], ["observability"])
+        self.assertEqual(reply["stderr"], "to stderr\n")
+
+    def test_another_script_of_the_skill_can_have_another_token(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "other.py"), "w") as handle:
+            handle.write(PROBE)
+        seen = json.loads(self.run_probe(script="demo/scripts/other.py")["stdout"])
+        self.assertEqual(list(seen["tokens"]), ["github"])
+
+    def test_the_helpers_environment_does_not_reach_the_script(self):
+        reply = self.run_probe(
+            environ={"PATH": "/usr/bin:/bin", "GH_TOKEN": "leak", "PYTHONPATH": "/evil", "LANG": "C.UTF-8"}
+        )
+        env = json.loads(reply["stdout"])["env"]
+        for name in ("GH_TOKEN", "PYTHONPATH"):
+            self.assertNotIn(name, env)
+        self.assertIn("LANG", env)
+        self.assertIn("BWRAP_SANDBOX", env)
+
+    def test_the_exit_code_and_stderr_come_back(self):
+        reply = self.run_probe("fail")
+        self.assertEqual(reply["exit"], 3)
+
+    def test_failures_are_counted_per_token(self):
+        self.run_probe("fail")
+        self.run_probe()
+        entry = bp.describe_tokens(self.cfg)["tokens"]["observability"]
+        self.assertEqual((entry["runs"], entry["failures"]), (2, 1))
+        self.assertEqual(entry["last_failure"]["exit"], 3)
+        self.assertEqual(entry["last_failure"]["script"], "demo/scripts/probe.py")
+
+    def test_a_file_written_in_the_working_directory_is_there_afterwards(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "write.py"), "w") as handle:
+            handle.write("open('out.txt', 'w').write('hello')\n")
+        self.assertEqual(self.run_probe(script="demo/scripts/write.py")["exit"], 0)
+        with open(os.path.join(self.work, "out.txt")) as handle:
+            self.assertEqual(handle.read(), "hello")
+
+    def test_the_script_cannot_write_its_skill_or_see_the_host_home(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "poke.py"), "w") as handle:
+            handle.write(
+                "import os, sys\n"
+                "try:\n    open(os.path.join(%r, 'demo', 'planted'), 'w')\n    print('wrote')\nexcept OSError:\n    print('read-only')\n"
+                "print(os.path.exists(%r))\n" % (self.skills, os.path.expanduser("~/.ssh"))
+            )
+        out = self.run_probe(script="demo/scripts/poke.py")["stdout"].split()
+        self.assertEqual(out, ["read-only", "False"])
+
+    def test_a_slow_script_is_killed(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "slow.py"), "w") as handle:
+            handle.write("import time\ntime.sleep(30)\n")
+        with mock.patch.object(bp, "RUN_TIMEOUT", 1):
+            started = time.time()
+            reply = self.run_probe(script="demo/scripts/slow.py")
+        self.assertLess(time.time() - started, 10)
+        self.assertEqual(reply["exit"], 124)
+        self.assertIn("killed", reply["stderr"])
+
+    def test_too_many_runs_at_once_are_refused(self):
+        held = [self.cfg.slots.acquire() for _ in range(bp.MAX_RUNS)]
+        self.assertTrue(all(held))
+        reply = self.run_probe()
+        self.assertFalse(reply["ok"])
+        self.assertIn("too many", reply["error"])
+
+
+class Socket(Env):
+    """The helper process itself, over its socket."""
+
+    def start(self):
+        os.makedirs(os.path.join(self.d, "run"))
+        self.holder = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(self.holder.wait)  # cleanups run last in, first out: kill, then wait
+        self.addCleanup(self.holder.kill)
+        sock = os.path.join(self.d, "run", "sock")
+        ready_r, ready_w = os.pipe()
+        self.addCleanup(os.close, ready_r)
+        self.helper = subprocess.Popen(
+            [
+                sys.executable,
+                HELPER,
+                "serve",
+                "--socket",
+                sock,
+                "--parent",
+                str(self.holder.pid),
+                "--skills",
+                self.skills,
+                "--table",
+                self.table,
+                "--creds",
+                self.creds,
+                "--names",
+                "observability,github",
+                "--allow-dir",
+                self.work,
+                "--cache-dir",
+                os.path.join(self.d, "cache"),
+                "--uv",
+                self.uv,
+                "--ready-fd",
+                str(ready_w),
+            ],
+            pass_fds=(ready_w,),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        os.close(ready_w)
+        self.addCleanup(self.helper.wait)
+        self.addCleanup(self.helper.kill)
+        self.assertEqual(os.read(ready_r, 16), b"ready\n")
+        self.sock = sock
+
+    def talk(self, raw):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+            conn.settimeout(20)
+            conn.connect(self.sock)
+            conn.sendall(raw)
+            data = b""
+            while True:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data.decode())
+
+    def test_the_socket_is_private_and_answers_tokens(self):
+        self.start()
+        self.assertEqual(os.stat(self.sock).st_mode & 0o777, 0o600)
+        reply = self.talk(b'{"op": "tokens"}\n')
+        self.assertTrue(reply["ok"])
+        self.assertEqual(sorted(reply["tokens"]), ["github", "observability"])
+
+    def test_a_request_that_is_not_json_gets_an_error_not_a_crash(self):
+        self.start()
+        self.assertFalse(self.talk(b"not json\n")["ok"])
+        self.assertFalse(self.talk(b"[1]\n")["ok"])
+        self.assertTrue(self.talk(b'{"op": "tokens"}\n')["ok"])
+
+    def test_a_request_that_is_too_long_is_refused(self):
+        self.start()
+        line = b'{"op": "run", "args": ["' + b"x" * (bp.MAX_REQUEST + 10) + b'"]}\n'
+        self.assertFalse(self.talk(line)["ok"])
+
+    def test_the_client_finds_the_socket_in_the_environment(self):
+        self.start()
+        with mock.patch.dict(os.environ, {"N2SN_PASSTHROUGH": self.sock}):
+            self.assertTrue(bp.ask({"op": "tokens"})["ok"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("N2SN_PASSTHROUGH", None)
+            with self.assertRaises(SystemExit):
+                bp.ask({"op": "tokens"})
+
+    def test_the_helper_and_its_directory_go_when_the_launcher_does(self):
+        self.start()
+        self.holder.send_signal(signal.SIGKILL)
+        self.holder.wait()
+        self.helper.wait(timeout=15)
+        self.assertFalse(os.path.exists(os.path.join(self.d, "run")))
+
+
+class Table(Env):
+    def test_a_bad_token_name_in_the_table_stops_the_helper(self):
+        self.write_table({"demo": ["../github"]})
+        with self.assertRaises(SystemExit):
+            self.config()
+
+
+if __name__ == "__main__":
+    unittest.main()

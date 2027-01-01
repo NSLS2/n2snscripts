@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# Tests for --n2c-passthrough: add_n2c_passthrough and build_n2c_passthrough of lib/bwrap_sandbox_lib.sh, with
+# the real helper (lib/bwrap_passthrough.py) but no bubblewrap and no sandbox.
+#
+# Sources bin/bwopencode2 (main is not run).  Needs bash 4 or newer and python3.
+# Run on any host:  tests/test-n2c-passthrough.sh
+
+# shellcheck disable=SC2016,SC2034  # patterns are single quoted on purpose; globals are read by the sourced script
+set -uo pipefail
+
+ROOT="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# shellcheck source=../bin/bwopencode2
+source "${ROOT}/bin/bwopencode2"
+set +o errexit
+
+PASS=0
+FAIL=0
+check() { # check DESCRIPTION CONDITION-COMMAND...
+    local _desc="$1"
+    shift
+    if "$@"; then
+        PASS=$((PASS + 1))
+        printf 'ok    %s\n' "${_desc}"
+    else
+        FAIL=$((FAIL + 1))
+        printf 'FAIL  %s\n' "${_desc}"
+    fi
+}
+contains() { grep -qF -- "$2" <<< "$1"; }
+lacks() { ! grep -qF -- "$2" <<< "$1"; }
+
+TMP="$(mktemp -d)"
+trap 'rm -rf "${TMP}"' EXIT
+mkdir -p "${TMP}/creds/observability" "${TMP}/creds/github" "${TMP}/creds/docs" "${TMP}/skills/_lib" "${TMP}/work" "${TMP}/run"
+chmod 700 "${TMP}/creds" "${TMP}/creds"/*
+for n in observability github docs; do printf 'made-up-token' > "${TMP}/creds/${n}/token"; done
+mkdir -p "${TMP}/skills/demo/scripts"
+printf 'print(1)\n' > "${TMP}/skills/demo/scripts/x.py"
+printf '{"version": 1, "skills": {"demo": ["observability", "github"]}}\n' > "${TMP}/skills/_lib/passthrough.json"
+
+# The checks on the credentials directory are tested with --n2c-token; a temporary directory cannot pass them.
+_n2c_require_plain_path() { :; }
+_n2c_require_sealed_ancestors() { :; }
+_n2c_require_private_dir() { :; }
+export N2SN_CREDS_DIR="${TMP}/creds" XDG_RUNTIME_DIR="${TMP}/run"
+export N2C_PASSTHROUGH_SKILLS="${TMP}/skills"
+
+# one_case [ARGS...]: a fresh state, then the args as --n2c-passthrough NAME / --n2c-token NAME pairs, then the build.
+one_case() {
+    N2C_TOKENS=()
+    N2C_PASSTHROUGH=()
+    BWRAP_ARGS=()
+    SANDBOX_ENV=()
+    EXTRA_RW_PATHS=()
+    _BIND_DIR="${TMP}/work"
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            p) add_n2c_passthrough "$2" ;;
+            t) add_n2c_token "$2" ;;
+        esac
+        shift 2
+    done
+    build_n2c_passthrough 2>&1
+    printf 'ARGS %s\n' "${BWRAP_ARGS[*]-}"
+    printf 'ENV %s\n' "${SANDBOX_ENV[*]-}"
+}
+
+# ── argument checks ────────────────────────────────────────────────────
+
+out="$( (add_n2c_passthrough 'Bad Name') 2>&1)"
+check 'a bad name is refused' contains "${out}" "--n2c-passthrough 'Bad Name'"
+out="$( (
+         add_n2c_passthrough all
+                                  printf '%s\n' "${N2C_PASSTHROUGH[*]}"
+)                                                                        2>&1)"
+check 'all is accepted' contains "${out}" 'all'
+
+# ── nothing requested ──────────────────────────────────────────────────
+
+out="$(one_case)"
+check 'nothing requested: nothing added' contains "${out}" 'ARGS '
+check 'nothing requested: no socket variable' lacks "${out}" 'N2SN_PASSTHROUGH'
+
+# ── dry run: the mount and the variable, but no helper ─────────────────
+
+DRY_RUN=1
+out="$(one_case p observability)"
+check 'dry run: the socket is bound into the sandbox' contains "${out}" "--bind ${TMP}/run/nsls2/passthrough/session."
+check 'dry run: the variable names the socket' contains "${out}" 'N2SN_PASSTHROUGH='
+check 'dry run: no helper is started, so no directory is made' test ! -e "${TMP}/run/nsls2/passthrough"
+check 'dry run: the token is not mounted' lacks "${out}" "${TMP}/creds/observability/token"
+
+out="$(one_case t observability p observability)"
+check 'a name given to --n2c-token is not passed through' lacks "${out}" 'N2SN_PASSTHROUGH'
+check '... and says there is nothing to pass through' contains "${out}" 'no tokens to pass through'
+
+out="$(one_case t all p observability)"
+check '--n2c-token all leaves nothing to pass through' contains "${out}" 'mounts every token'
+
+out="$(one_case t docs p all)"
+check 'all passes through the others' contains "${out}" 'N2SN_PASSTHROUGH='
+
+out="$(
+       N2C_PASSTHROUGH_TABLE=${TMP}/missing.json one_case p observability
+                                                                           echo "exit=$?"
+)"
+check 'a missing table is an error' contains "${out}" 'needs the skills'
+
+rm -rf "${TMP}/nowhere"
+out="$( (N2SN_CREDS_DIR="${TMP}/nowhere" one_case p observability) 2>&1)"
+check 'a missing credentials directory only warns' contains "${out}" 'does not exist'
+
+# ── a real launch of the helper ────────────────────────────────────────
+
+DRY_RUN=0
+N2C_TOKENS=()
+N2C_PASSTHROUGH=()
+BWRAP_ARGS=()
+SANDBOX_ENV=()
+EXTRA_RW_PATHS=()
+_BIND_DIR="${TMP}/work"
+add_n2c_passthrough all
+build_n2c_passthrough
+SOCK=""
+for kv in "${SANDBOX_ENV[@]}"; do
+    [[ "${kv}" == N2SN_PASSTHROUGH=* ]] && SOCK="${kv#N2SN_PASSTHROUGH=}"
+done
+check 'the helper started and made its socket' test -S "${SOCK}"
+check 'the socket is private' test "$(stat -c %a "${SOCK}" 2> /dev/null)" = 600
+check 'the session directory is private' test "$(stat -c %a "${SOCK%/*}" 2> /dev/null)" = 700
+check 'the bind mount names the socket' contains "${BWRAP_ARGS[*]}" "--bind ${SOCK} ${SOCK}"
+out="$(N2SN_PASSTHROUGH="${SOCK}" python3 "${ROOT}/lib/bwrap_passthrough.py" tokens 2>&1)"
+check 'the helper answers and lists the three tokens' contains "${out}" '"observability"'
+check '... github too' contains "${out}" '"github"'
+check '... but not docs, which no skill uses' lacks "${out}" '"docs"'
+check '... and never a token value' lacks "${out}" 'made-up-token'
+out="$(N2SN_PASSTHROUGH="${SOCK}" python3 "${ROOT}/lib/bwrap_passthrough.py" call demo/scripts/x.py 2>&1)"
+check 'a run from outside the allowed directories is refused' contains "${out}" 'cwd is not inside'
+
+printf '\n%d passed, %d failed\n' "${PASS}" "${FAIL}"
+[[ "${FAIL}" -eq 0 ]]

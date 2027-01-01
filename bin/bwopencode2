@@ -133,6 +133,9 @@
 #   --n2c-token NAME  Mount the N2C access token NAME read-only (for NSLS-II API
 #                   skills).  May be repeated; `all` mounts every token present.
 #                   Off by default.  The refresh token is never mounted.
+#   --n2c-passthrough NAME
+#                   Like --n2c-token, but the token stays outside the sandbox: a
+#                   helper on the host runs the skill scripts that need it.
 #   --bwprofile NAME
 #                   Start as profile NAME of ~/.config/n2snassistant.json: change
 #                   to its "dir", mount its "ro" and "rw" paths as with
@@ -309,6 +312,14 @@ parse_wrapper_args() {
                     exit 1
                 fi
                 add_n2c_token "$2"
+                shift 2
+                ;;
+            --n2c-passthrough)
+                if [[ $# -lt 2 ]]; then
+                    echo "Error: --n2c-passthrough requires a token name or 'all'." >&2
+                    exit 1
+                fi
+                add_n2c_passthrough "$2"
                 shift 2
                 ;;
             --no-sandbox-context)
@@ -514,6 +525,13 @@ Wrapper options (consumed before opencode2 sees the command line):
                   asked for.  Tokens are written on the host by `n2c-token`
                   (run `n2c-token login` first); the refresh token is never
                   mounted.  A missing token only warns.
+  --n2c-passthrough NAME
+                  Like --n2c-token, but the token stays outside the sandbox.  A
+                  helper on the host runs the skill scripts that need the token,
+                  in a small sandbox of their own, and the sandbox only gets the
+                  output (see docs/bw-wrappers.md, "N2C token passthrough").  May
+                  be repeated, or `all`; a name also given to --n2c-token stays
+                  mounted.  Needs the deployed skills' token table.
   --bwprofile NAME
                   Use profile NAME of ~/.config/n2snassistant.json: start in its
                   "dir", mount its "ro" and "rw" paths as with --ro-path and
@@ -2293,6 +2311,7 @@ main() {
     build_dynamic_tool_mounts
     build_n2c_token_mounts
     build_extra_path_mounts
+    build_n2c_passthrough
     build_opencode2_config_files
 
     # Environment variables
