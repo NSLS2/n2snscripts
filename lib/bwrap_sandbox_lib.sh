@@ -2014,6 +2014,21 @@ _trusted_python() {
     return 1
 }
 
+# _n2c_reserve PATH
+#   Add PATH to N2C_PASSTHROUGH_RESERVED as written and, when it differs, in its
+#   canonical form (readlink -m: symlinks resolved, missing components allowed, so
+#   it also works for a directory that a --dry-run has not made).  A mount is
+#   compared with both, so a doubled or trailing slash in XDG_RUNTIME_DIR, or a
+#   symlink on the way, does not hide a reserved path.
+_n2c_reserve() {
+    local _p="$1" _c
+    N2C_PASSTHROUGH_RESERVED+=("${_p}")
+    _c="$(readlink -m -- "${_p}" 2> /dev/null || true)"
+    if [[ -n "${_c}" && "${_c}" != "${_p}" ]]; then
+        N2C_PASSTHROUGH_RESERVED+=("${_c}")
+    fi
+}
+
 # build_n2c_passthrough
 #   Start the token passthrough helper (lib/bwrap_passthrough.py, see "N2C
 #   token passthrough" in docs/bw-wrappers.md) for the tokens requested with
@@ -2033,8 +2048,8 @@ _trusted_python() {
 build_n2c_passthrough() {
     [[ -z "${N2C_PASSTHROUGH[*]+x}" ]] && return 0
 
-    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin setsid_bin
-    local -a names=() kept=() allow=() cmd=()
+    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin setsid_bin env_bin var
+    local -a names=() kept=() allow=() cmd=() keep_env=()
     local -A mounted=() seen=()
     for name in "${N2C_TOKENS[@]+"${N2C_TOKENS[@]}"}"; do
         mounted["${name}"]=1
@@ -2094,7 +2109,7 @@ build_n2c_passthrough() {
         fi
         [[ ! -e "${tdir}/token" ]] || _n2c_require_strict "${tdir}/token" "N2C token" "${root_uid}"
         kept+=("${name}")
-        N2C_PASSTHROUGH_RESERVED+=("${tdir}")
+        _n2c_reserve "${tdir}"
     done
     names=("${kept[@]+"${kept[@]}"}")
     if [[ ${#names[@]} -eq 0 ]]; then
@@ -2118,11 +2133,12 @@ build_n2c_passthrough() {
     bwrap_bin="$(resolve_trusted_bin bwrap)" || exit 1
     uv_bin="$(resolve_trusted_bin uv)" || exit 1
     setsid_bin="$(resolve_trusted_bin setsid)" || exit 1
+    env_bin="$(resolve_trusted_bin env)" || exit 1
 
     base="$(_n2c_runtime_dir)/nsls2/passthrough"
     sockdir="${base}/session.$$"
     sock="${sockdir}/sock"
-    N2C_PASSTHROUGH_RESERVED+=("${base}/cache")
+    _n2c_reserve "${base}/cache"
     if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
         mkdir -p -- "${base}" && chmod 0700 -- "${base}"
         mkdir -m 0700 -- "${sockdir}" || {
@@ -2142,9 +2158,15 @@ build_n2c_passthrough() {
                 echo "${names[*]}"
             )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --bwrap "${bwrap_bin}" --uv "${uv_bin}" --ready-fd 3
             "${allow[@]}")
+        # The helper starts with an empty environment plus the proxy and locale variables that the
+        # script's sandbox passes on: an inherited LD_PRELOAD, LD_LIBRARY_PATH, PYTHON* or the like
+        # cannot load code into the helper, which runs outside the sandbox with access to the tokens.
+        for var in LANG LC_ALL HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy; do
+            [[ -z "${!var+x}" ]] || keep_env+=("${var}=${!var}")
+        done
         exec {fd}< <(
                      _net_hold_close_fds
-                                          exec "${setsid_bin}" "${cmd[@]}" 3>&1 > /dev/null < /dev/null
+                                          exec -c "${env_bin}" "${keep_env[@]+"${keep_env[@]}"}" "${setsid_bin}" "${cmd[@]}" 3>&1 > /dev/null < /dev/null
         )
         IFS= read -r -t 30 ready <&"${fd}" || ready=""
         exec {fd}<&-
@@ -2209,8 +2231,9 @@ verify_n2c_state_not_exposed() {
 #   credentials directory, or a directory above it that a cache mount binds
 #   read-write) or lies inside one.  Passing a token through only keeps it out of
 #   the sandbox if no other mount brings it back.  A token asked for with
-#   --n2c-token is not in that list: it is mounted on purpose.  The sources are
-#   compared as written and with symlinks resolved.
+#   --n2c-token is not in that list: it is mounted on purpose.  The sources and
+#   the reserved paths are compared as written and canonical (symlinks resolved,
+#   missing components allowed).
 #
 #   Called by print_dry_run and launch_sandbox, after all mounts are built.
 verify_n2c_passthrough_not_exposed() {
@@ -2222,7 +2245,7 @@ verify_n2c_passthrough_not_exposed() {
         case "${flag}" in
             --bind | --bind-try | --ro-bind | --ro-bind-try | --dev-bind | --dev-bind-try)
                 src="${BWRAP_ARGS[$((i + 1))]}"
-                src_canon="$(readlink -f -- "${src}" 2> /dev/null || true)"
+                src_canon="$(readlink -m -- "${src}" 2> /dev/null || true)"
                 for s in "${src}" "${src_canon}"; do
                     [[ -n "${s}" ]] || continue
                     for t in "${N2C_PASSTHROUGH_RESERVED[@]}"; do

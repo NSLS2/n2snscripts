@@ -165,6 +165,12 @@ out="$(exposed --ro-bind "${TMP}/creds/observability/token" p all)"
 check 'a mount of one of the tokens is refused' contains "${out}" "${TMP}/creds/observability"
 out="$(exposed --bind "${TMP}/run/nsls2/passthrough/cache" p all)"
 check "a mount of the helper's cache is refused" contains "${out}" "passthrough/cache"
+out="$(XDG_RUNTIME_DIR="${TMP}/run/" exposed --bind "${TMP}/run/nsls2/passthrough/cache" p all)"
+check "the cache is found when XDG_RUNTIME_DIR has a trailing slash" contains "${out}" 'keeps out of the sandbox'
+ln -s "${TMP}/run/nsls2/passthrough/cache" "${TMP}/cache-alias"
+out="$(exposed --bind "${TMP}/cache-alias" p all)"
+check "... and through a symbolic link to it" contains "${out}" 'keeps out of the sandbox'
+rm -f "${TMP}/cache-alias"
 out="$(exposed --bind "${TMP}/run/nsls2" p all)"
 check "a mount of a directory above the helper's cache is refused" contains "${out}" 'keeps out of the sandbox'
 out="$(exposed --bind "${TMP}/work" p all)"
@@ -186,7 +192,7 @@ _BIND_DIR="${TMP}/work"
 add_n2c_passthrough all
 mkdir -p "${TMP}/home/scratch"
 EXTRA_RW_PATHS=("${TMP}/home/scratch/../scratch")
-build_n2c_passthrough
+LD_LIBRARY_PATH=/nonexistent-loader PYTHONPATH=/nonexistent-python HTTPS_PROXY=http://proxy.example:3128 build_n2c_passthrough
 SOCK=""
 for kv in "${SANDBOX_ENV[@]}"; do
     [[ "${kv}" == N2SN_PASSTHROUGH=* ]] && SOCK="${kv#N2SN_PASSTHROUGH=}"
@@ -196,6 +202,10 @@ check 'the socket is private' test "$(stat -c %a "${SOCK}" 2> /dev/null)" = 600
 check 'the session directory is private' test "$(stat -c %a "${SOCK%/*}" 2> /dev/null)" = 700
 check 'the bind mount names the socket' contains "${BWRAP_ARGS[*]}" "--bind ${SOCK} ${SOCK}"
 HELPER_ARGS="$(pgrep -af -- "bwrap_passthrough.py serve --socket ${SOCK}" | head -1)"
+HELPER_PID="$(pgrep -f -- "bwrap_passthrough.py serve --socket ${SOCK}" | head -1)"
+HELPER_ENV="$(tr '\0' '\n' < "/proc/${HELPER_PID}/environ" 2> /dev/null)"
+check 'the helper does not inherit loader or Python variables' lacks "${HELPER_ENV}" 'nonexistent'
+check '... but keeps the proxy setting its scripts need' contains "${HELPER_ENV}" 'HTTPS_PROXY=http://proxy.example:3128'
 check 'the helper got the launcher resolved bwrap' contains "${HELPER_ARGS}" '--bwrap /usr/bin/bwrap'
 check 'the helper got the launcher resolved uv' contains "${HELPER_ARGS}" '--uv /usr/bin/uv'
 check 'the working directory is an allowed directory' contains "${HELPER_ARGS}" "--allow-dir ${TMP}/work"

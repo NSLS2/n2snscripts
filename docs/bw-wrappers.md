@@ -359,20 +359,23 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   worktree; the agent cannot set them. **They are trusted host configuration:** if they name a directory the
   agent can write, the agent can replace a listed script and have it run with its token. The default is the
   deployed copy; pointing them elsewhere is for a test.
-- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv` and `setsid` with
+- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv`, `setsid` and `env` with
   `resolve_trusted_bin` (`/opt/nsls2/bin/NAME`, else `/usr/bin/NAME`, and the file must be owned by root and not
   writable by group or others) and the helper's Python with `_trusted_python` (`/usr/libexec/platform-python`,
   else `/usr/bin/python3`, same checks), and starts the helper from those absolute paths. The helper gets the
   paths of `bwrap` and `uv` and never looks at PATH, because a program earlier on PATH could be a file the agent
-  can write. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as before. (The rest of the launcher still finds
-  ordinary tools such as `mkdir` and `readlink` through PATH, as it always did.)
+  can write. The helper starts with an empty environment plus the proxy and locale variables its scripts need
+  (`exec -c env VAR=... setsid python ...`), so an inherited `LD_PRELOAD`, `LD_LIBRARY_PATH` or `PYTHON*` cannot
+  load code into a process that runs outside the sandbox. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as
+  before. (The rest of the launcher still finds ordinary tools such as `mkdir` and `readlink` through PATH, as it
+  always did.)
 - **The tokens are checked like `--n2c-token`'s.** A token directory must be a real directory (not a symbolic
   link, which could make one name mount another token) with the owner of the credentials directory, and its
   token a regular file with that owner and no group write or permission for others (`_n2c_require_strict`); the
   helper checks the directory and file type again for every run. **No other mount may bring back a passed-through
   token or the helper's cache:** after all mounts are built the launch stops if any bind mount's source is a token
   directory or the cache (`$XDG_RUNTIME_DIR/nsls2/passthrough/cache`, whose Python the helper runs with a token
-  mounted), contains one (the credentials directory, or a directory above it such as a cache that is mounted
+  mounted; compared as written and canonical, so a doubled slash or a symlink does not hide it), contains one (the credentials directory, or a directory above it such as a cache that is mounted
   read-write) or lies inside one. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
   launcher mounts, and do not give either to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
 - **An allowed directory is the directory that was opened at launch.** The helper opens each read-write directory
