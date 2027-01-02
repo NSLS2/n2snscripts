@@ -44,11 +44,17 @@ def bwrap_works():
 
 
 # A fake uv: `uv run [options] --script SCRIPT ARGS...` runs the script with the system Python.
-FAKE_UV = """#!/bin/sh
+# The interpreter must be under /usr (the only place of the host that the script's sandbox mounts): RHEL 8 has
+# /usr/libexec/platform-python and may have no /usr/bin/python3.
+PYTHON = sys.executable if sys.executable.startswith("/usr/") else "/usr/bin/python3"
+FAKE_UV = (
+    """#!/bin/sh
 while [ "$1" != "--script" ]; do shift; done
 shift
-exec /usr/bin/python3 "$@"
+exec %s "$@"
 """
+    % PYTHON
+)
 
 # One script for every case: it prints what the sandbox looks like from inside.
 PROBE = """
