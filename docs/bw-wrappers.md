@@ -399,6 +399,13 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   therefore change a file the agent cannot. Before a skill goes in the table, review its scripts' arguments
   for options that name a file to write, and check where it can write. Mirroring the agent's mounts in the
   script's sandbox is not built.
+- **bubblewrap versions.** The script's sandbox uses only options that bubblewrap 0.4.0 (RHEL 8) has:
+  `--die-with-parent`, `--new-session`, `--unshare-pid|ipc|uts`, `--ro-bind`, `--ro-bind-try`, `--bind`,
+  `--symlink`, `--proc`, `--dev`, `--tmpfs`, `--chdir`, `--setenv` and `--args`. It does **not** use
+  `--clearenv` (0.4.0 has no such option: `Unknown option --clearenv`); instead the helper starts `bwrap` with
+  `PATH` as its whole environment, and the sandbox inherits that. `--bind-fd` is used when `bwrap --help` lists
+  it (the RHEL 8.10 package `bubblewrap-0.4.0-3.el8_10` does, and a probe bound a directory with it) and the
+  `/proc/self/fd/N` form otherwise. `Scratch/bwrap-compat-check.sh` probes each option on a host.
 - **Arguments are counted in bytes**, as the kernel does: 64 KiB for one, 256 KiB for all of them in a request
   (a terminator and a pointer for each included), at most 1024 arguments. A script that still cannot be started
   gets an error answer, not a closed connection.

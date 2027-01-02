@@ -358,7 +358,9 @@ def sandbox_argv(cfg, script, tokens, cwd, environ, args_fd=None):
             path = cfg.token_file(name)
             if path:
                 argv += ["--ro-bind", path, path]
-    argv += ["--chdir", cwd, "--clearenv"]
+    # No --clearenv: bubblewrap 0.4.0 (RHEL 8) does not have it. The sandbox gets bwrap's own environment, and
+    # run_script starts bwrap with PATH only, so nothing of the helper's or the agent's reaches the script.
+    argv += ["--chdir", cwd]
     for key, value in sorted(env.items()):
         argv += ["--setenv", key, value]
     if secret:

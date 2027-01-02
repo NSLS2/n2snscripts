@@ -334,7 +334,7 @@ class Argv(Env):
                 "HTTPS_PROXY": "http://proxy:3128",
             },
         )
-        self.assertIn("--clearenv", argv)
+        self.assertNotIn("--clearenv", argv)  # bubblewrap 0.4.0 (RHEL 8) does not know it
         env = dict(self.pairs(argv, "--setenv"))
         self.assertEqual(env["LANG"], "C.UTF-8")
         self.assertEqual(env["HTTPS_PROXY"], "http://proxy:3128")
@@ -514,6 +514,25 @@ class Runs(Env):
         self.assertIn("could not be started", reply["error"])
         self.assertTrue(self.cfg.slots.acquire(False), "the slot must be free again")
         self.cfg.slots.release()
+
+    def test_bwrap_is_started_with_nothing_but_path_so_no_clearenv_is_needed(self):
+        real = subprocess.Popen
+        seen = []
+
+        def spy(argv, **kw):
+            seen.append(kw["env"])
+            return real(argv, **kw)
+
+        hostile = {
+            "PATH": "/usr/bin:/bin",
+            "GH_TOKEN": "leak",
+            "LD_PRELOAD": "/evil.so",
+            "PYTHONPATH": "/evil",
+            "LANG": "C",
+        }
+        with mock.patch.object(bp.subprocess, "Popen", spy):
+            self.run_probe(environ=hostile)
+        self.assertEqual(seen, [{"PATH": "/usr/bin:/bin"}])
 
     def test_a_proxy_password_reaches_the_script_but_not_a_command_line(self):
         real = subprocess.Popen
