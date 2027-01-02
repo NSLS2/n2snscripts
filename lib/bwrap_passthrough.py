@@ -5,7 +5,7 @@ Standard library only; runs on Python 3.6 (RHEL 8 platform-python) and later.
 
     bwrap_passthrough.py serve --socket PATH --parent PID --skills DIR --table FILE --creds DIR
         --names NAME[,NAME...] --bwrap PATH --uv PATH [--allow-dir DIR]... [--session ID]
-        [--python VERSION] --cache-dir DIR [--ready-fd N]
+        [--python VERSION] --cache-dir DIR [--ready-fd N] [--env-fd N]
         The helper. The launcher starts it OUTSIDE the sandbox, one per session. It listens on a unix
         socket that the sandbox gets, and runs a skill script on request in a small sandbox of its own
         that holds the one token its skill is listed for. The agent's sandbox never has the token.
@@ -35,6 +35,12 @@ What it will and will not run:
   symlink) and its file is a regular file, not a symlink.
 - The programs it runs are the two it is given: --bwrap and --uv, absolute paths that the launcher resolved
   and checked (root-owned, not writable by others). It never looks at PATH.
+- The proxy and locale settings its scripts need arrive on a descriptor (--env-fd: NUL-separated NAME=VALUE),
+  not in the helper's environment or on a command line, and reach each script's bwrap on a descriptor as well
+  (bwrap --args): a proxy URL can hold a password, and a command line is readable by other local users.
+- Each allowed directory is mounted from a descriptor that was opened at start (bwrap --bind-fd), so replacing
+  its path by a symlink later changes nothing; a bwrap without --bind-fd gets /proc/self/fd/N, which it resolves
+  to a path once (a small window, noted in the documentation).
 - Limits: 32 connections open at once, 10 seconds to send the request, 30 seconds to take the reply,
   8 runs at once, 600 seconds and 16 MiB of output per run (a script that goes over is killed).
 
@@ -65,7 +71,11 @@ import time
 NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
 PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MAX_REQUEST = 1 << 20
-MAX_ARG = 64 << 10
+MAX_ARG = 64 << 10  # bytes, as the kernel counts them (one argument may not pass 128 KiB)
+MAX_ARGS_TOTAL = 256 << 10  # bytes of arguments in one request, terminators and pointers included
+MAX_ARG_COUNT = 1024
+MAX_ENV_VALUE = 8 << 10
+PROXY_ENV = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "NO_PROXY", "no_proxy")
 MAX_OUTPUT = 16 << 20
 MAX_CONNECTIONS = 32
 REQUEST_TIMEOUT = 10
@@ -114,6 +124,32 @@ def within(path, root):
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
+def bwrap_has(bwrap, option):
+    """Whether this bwrap lists OPTION in its help (--bind-fd needs bubblewrap 0.6 or later)."""
+    try:
+        out = subprocess.run([bwrap, "--help"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return option.encode() in out.stdout
+
+
+def read_env(fd):
+    """The NAME=VALUE pairs (NUL-separated) on a descriptor, for the names the scripts may be given."""
+    data = b""
+    while len(data) < 1 << 20:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        data += chunk
+    os.close(fd)
+    out = {}
+    for item in data.decode("utf-8", "replace").split("\0"):
+        key, sep, value = item.partition("=")
+        if sep and key in KEEP_ENV and len(value) <= MAX_ENV_VALUE:
+            out[key] = value
+    return out
+
+
 class Config(object):
     def __init__(self, args):
         self.socket = args.socket
@@ -130,6 +166,8 @@ class Config(object):
         self.pins = dict((d, os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)) for d in self.allow)
         self.bwrap = args.bwrap
         self.uv = args.uv
+        self.bind_fd = bwrap_has(args.bwrap, "--bind-fd")
+        self.passenv = read_env(args.env_fd) if args.env_fd is not None else {}
         self.python = args.python
         self.cache = args.cache_dir
         with open(args.table) as handle:
@@ -255,14 +293,24 @@ def resolve_cwd(cfg, cwd):
 
 
 def resolve_args(args):
-    if not isinstance(args, list) or not all(isinstance(a, str) and "\0" not in a and len(a) <= MAX_ARG for a in args):
+    """The arguments, checked as the kernel will count them: encoded bytes, a NUL after each and a pointer
+    for each. (Characters are not bytes: 65536 euro signs are 196608 bytes and make exec fail with E2BIG.)"""
+    if (
+        not isinstance(args, list)
+        or len(args) > MAX_ARG_COUNT
+        or not all(isinstance(a, str) and "\0" not in a for a in args)
+    ):
         raise Refused("args must be a list of strings")
-    if sum(len(a) for a in args) > 8 * MAX_ARG:
+    try:
+        sizes = [len(a.encode("utf-8")) for a in args]
+    except UnicodeEncodeError:
+        raise Refused("args must be text that can be encoded in UTF-8") from None
+    if any(n > MAX_ARG for n in sizes) or sum(n + 1 + 8 for n in sizes) > MAX_ARGS_TOTAL:
         raise Refused("args are too long")
     return args
 
 
-def sandbox_argv(cfg, script, tokens, cwd, environ):
+def sandbox_argv(cfg, script, tokens, cwd, environ, args_fd=None):
     """The bwrap command for one run, and the environment it is started with."""
     argv = [
         cfg.bwrap,
@@ -289,7 +337,10 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
         argv += ["--ro-bind", uv, uv]
     argv += ["--bind", cfg.cache, cfg.cache]
     for root in cfg.allow:
-        argv += ["--bind", "/proc/self/fd/%d" % cfg.pins[root], root]
+        if cfg.bind_fd:
+            argv += ["--bind-fd", str(cfg.pins[root]), root]
+        else:
+            argv += ["--bind", "/proc/self/fd/%d" % cfg.pins[root], root]
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": "/tmp",
@@ -297,7 +348,10 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
         "UV_PYTHON_INSTALL_DIR": os.path.join(cfg.cache, "python"),
         "BWRAP_SANDBOX": SANDBOX_NAME,
     }
-    env.update((k, environ[k]) for k in KEEP_ENV if k in environ)
+    secret = {}
+    for key in KEEP_ENV:
+        if key in environ and len(environ[key]) <= MAX_ENV_VALUE:
+            (secret if args_fd is not None and key in PROXY_ENV else env)[key] = environ[key]
     if tokens:
         env["N2SN_CREDS_DIR"] = cfg.creds
         for name in tokens:
@@ -307,6 +361,10 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
     argv += ["--chdir", cwd, "--clearenv"]
     for key, value in sorted(env.items()):
         argv += ["--setenv", key, value]
+    if secret:
+        # bwrap reads these from the descriptor: a proxy URL can hold a password, and a command line can be read
+        # by other local users.
+        argv += ["--args", str(args_fd)]
     argv += [
         "--",
         uv,
@@ -320,6 +378,18 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
         script,
     ]
     return argv
+
+
+def secret_args(environ, args_fd):
+    """The --setenv arguments that go to bwrap on a descriptor instead of the command line, as NUL-separated
+    bytes (empty when args_fd is None)."""
+    if args_fd is None:
+        return b""
+    out = b""
+    for key in KEEP_ENV:
+        if key in environ and key in PROXY_ENV and len(environ[key]) <= MAX_ENV_VALUE:
+            out += b"--setenv\0" + key.encode() + b"\0" + environ[key].encode("utf-8") + b"\0"
+    return out
 
 
 def collect(proc, timeout, limit):
@@ -371,26 +441,39 @@ def run_script(cfg, request, environ):
     skill, script, tokens = resolve_script(cfg, request.get("script"))
     cwd = resolve_cwd(cfg, request.get("cwd"))
     args = resolve_args(request.get("args", []))
-    argv = sandbox_argv(cfg, script, tokens, cwd, environ) + args
     started = time.time()
     if not cfg.slots.acquire(False):
         raise Refused("too many scripts are running; try again")
+    args_r = args_w = None
     try:
-        proc = subprocess.Popen(
-            argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            start_new_session=True,
-            pass_fds=tuple(cfg.pins.values()),
-            env={"PATH": "/usr/bin:/bin"},
-        )
+        # The proxy settings go to bwrap on a descriptor (--args), not on its command line.
+        args_r, args_w = os.pipe()
+        data = secret_args(environ, args_r)
+        os.write(args_w, data)
+        os.close(args_w)
+        args_w = None
+        argv = sandbox_argv(cfg, script, tokens, cwd, environ, args_fd=args_r if data else None) + args
+        try:
+            proc = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                pass_fds=tuple(cfg.pins.values()) + (args_r,),
+                env={"PATH": "/usr/bin:/bin"},
+            )
+        except OSError as err:
+            raise Refused("the script could not be started (%s)" % (err.strerror or type(err).__name__)) from None
         try:
             out, err, code, _ = collect(proc, RUN_TIMEOUT, MAX_OUTPUT)
         finally:
             proc.stdout.close()
             proc.stderr.close()
     finally:
+        for fd in (args_r, args_w):
+            if fd is not None:
+                os.close(fd)
         cfg.slots.release()
     with cfg.lock:
         for name in tokens:
@@ -431,7 +514,7 @@ def setup_log():
 
 
 def handle_request(cfg, request, environ=None):
-    environ = os.environ if environ is None else environ
+    environ = cfg.passenv if environ is None else environ
     try:
         if not isinstance(request, dict):
             raise Refused("the request must be a JSON object")
@@ -599,6 +682,7 @@ def parser():
     one.add_argument("--python", default=DEFAULT_PYTHON)
     one.add_argument("--cache-dir", required=True)
     one.add_argument("--ready-fd", type=int)
+    one.add_argument("--env-fd", type=int)
     one.set_defaults(func=serve)
     two = commands.add_parser("call")
     two.add_argument("script")

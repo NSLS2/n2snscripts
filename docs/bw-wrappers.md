@@ -359,14 +359,16 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   worktree; the agent cannot set them. **They are trusted host configuration:** if they name a directory the
   agent can write, the agent can replace a listed script and have it run with its token. The default is the
   deployed copy; pointing them elsewhere is for a test.
-- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv`, `setsid` and `env` with
+- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv` and `setsid` with
   `resolve_trusted_bin` (`/opt/nsls2/bin/NAME`, else `/usr/bin/NAME`, and the file must be owned by root and not
   writable by group or others) and the helper's Python with `_trusted_python` (`/usr/libexec/platform-python`,
   else `/usr/bin/python3`, same checks), and starts the helper from those absolute paths. The helper gets the
   paths of `bwrap` and `uv` and never looks at PATH, because a program earlier on PATH could be a file the agent
-  can write. The helper starts with an empty environment plus the proxy and locale variables its scripts need
-  (`exec -c env VAR=... setsid python ...`), so an inherited `LD_PRELOAD`, `LD_LIBRARY_PATH` or `PYTHON*` cannot
-  load code into a process that runs outside the sandbox. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as
+  can write. The helper starts with an empty environment (`exec -c setsid python ...`), so an inherited `LD_PRELOAD`,
+  `LD_LIBRARY_PATH` or `PYTHON*` cannot load code into a process that runs outside the sandbox. The proxy and
+  locale variables its scripts need reach it on descriptor 4 (`--env-fd`, NUL-separated `NAME=VALUE`), never on
+  a command line or in an environment, and it hands the proxy settings to each script's `bwrap` on a descriptor
+  as well (`--args`): a proxy URL can hold a password, and a command line can be read by other local users. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as
   before. (The rest of the launcher still finds ordinary tools such as `mkdir` and `readlink` through PATH, as it
   always did.)
 - **The tokens are checked like `--n2c-token`'s.** A token directory must be a real directory (not a symbolic
@@ -379,8 +381,11 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   read-write) or lies inside one. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
   launcher mounts, and do not give either to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
 - **An allowed directory is the directory that was opened at launch.** The helper opens each read-write directory
-  once and hands that descriptor to every script's `bwrap`, which mounts it from `/proc/self/fd/N`. The agent can
-  rename a directory or put a symlink in its place afterwards; the mount is still the original directory.
+  once and hands that descriptor to every script's `bwrap`, which mounts it with `--bind-fd` (bubblewrap 0.6 and
+  later). The agent can rename a directory or put a symlink in its place afterwards; the mount is still the
+  original directory, and a test checks this through a real `bwrap`. A `bwrap` without `--bind-fd` (RHEL 8's
+  0.4) gets `/proc/self/fd/N` instead, which it turns back into a path once before it mounts: there the agent
+  has a very short window to swap an ancestor, and the launch-time checks are the only protection.
 - **The script's sandbox** has read-only system directories, the skills, the table's tokens for that skill
   (read-only, and only those), the read-write directories of the agent's sandbox, a private `uv` cache and the
   **host's network**. It has no home, no other token and no n2c session. Its environment is rebuilt from a short
@@ -394,6 +399,9 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   therefore change a file the agent cannot. Before a skill goes in the table, review its scripts' arguments
   for options that name a file to write, and check where it can write. Mirroring the agent's mounts in the
   script's sandbox is not built.
+- **Arguments are counted in bytes**, as the kernel does: 64 KiB for one, 256 KiB for all of them in a request
+  (a terminator and a pointer for each included), at most 1024 arguments. A script that still cannot be started
+  gets an error answer, not a closed connection.
 - **Runs and connections are limited.** A run may last 600 seconds and write 16 MiB to each of standard output
   and standard error; a script that goes over is killed (exit status 124 for time, 125 for output) and what it
   wrote up to the limit comes back. The helper reads the output as it arrives, so its memory is bounded. At

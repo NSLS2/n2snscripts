@@ -58,6 +58,7 @@ out = {
     "args": sys.argv[1:],
     "cwd": os.getcwd(),
     "env": sorted(os.environ),
+    "proxy": os.environ.get("HTTPS_PROXY"),
     "tokens": {},
     "creds_listing": sorted(os.listdir(creds)) if creds and os.path.isdir(creds) else None,
 }
@@ -258,6 +259,17 @@ class Requests(Env):
         with self.assertRaises(bp.Refused):
             bp.resolve_cwd(self.config(), os.path.join(self.work, "up"))
 
+    def test_arguments_are_counted_in_bytes_not_characters(self):
+        with self.assertRaises(bp.Refused):
+            bp.resolve_args(["\u20ac" * 65536])
+        with self.assertRaises(bp.Refused):
+            bp.resolve_args(["x" * 1000] * 400)
+        with self.assertRaises(bp.Refused):
+            bp.resolve_args(["a"] * (bp.MAX_ARG_COUNT + 1))
+        with self.assertRaises(bp.Refused):
+            bp.resolve_args(["\ud800"])
+        self.assertEqual(bp.resolve_args(["\u20ac" * 1000]), ["\u20ac" * 1000])
+
     def test_arguments_must_be_strings(self):
         for args in ("labels", [1], ["a\0b"], ["x" * (bp.MAX_ARG + 1)], None):
             with self.subTest(args=args), self.assertRaises(bp.Refused):
@@ -345,8 +357,10 @@ class Argv(Env):
     def test_the_skills_are_read_only_and_the_allowed_directory_is_writable(self):
         argv, cfg = self.argv([])
         self.assertIn((self.skills, self.skills), self.pairs(argv, "--ro-bind"))
-        pin = "/proc/self/fd/%d" % cfg.pins[self.work]
-        self.assertIn((pin, self.work), self.pairs(argv, "--bind"))
+        if cfg.bind_fd:
+            self.assertIn((str(cfg.pins[self.work]), self.work), self.pairs(argv, "--bind-fd"))
+        else:
+            self.assertIn(("/proc/self/fd/%d" % cfg.pins[self.work], self.work), self.pairs(argv, "--bind"))
         self.assertNotIn((self.work, self.work), self.pairs(argv, "--bind"))
         self.assertNotIn((self.skills, self.skills), self.pairs(argv, "--bind"))
 
@@ -360,9 +374,29 @@ class Argv(Env):
             handle.write("host secret")
         os.rename(self.work, os.path.join(self.d, "work-moved"))
         os.symlink(other, self.work)
-        source = dict(self.pairs(bp.sandbox_argv(cfg, self.script, [], self.work, {}), "--bind"))
-        pinned = [src for src, dest in source.items() if dest == self.work][0]
-        self.assertEqual(os.listdir(pinned), ["mine.txt"])
+        self.assertEqual(os.listdir("/proc/self/fd/%d" % cfg.pins[self.work]), ["mine.txt"])
+
+    def test_proxy_settings_go_to_bwrap_on_a_descriptor_not_on_the_command_line(self):
+        environ = {"HTTPS_PROXY": "http://user:hunter2@proxy.example:3128", "LANG": "C.UTF-8", "NO_PROXY": "example"}
+        argv, cfg = self.argv([], environ)
+        self.assertIn("hunter2", " ".join(argv))  # without a descriptor they are arguments, as in the tests above
+        cfg = self.config()
+        argv = bp.sandbox_argv(cfg, self.script, [], self.work, environ, args_fd=7)
+        self.assertNotIn("hunter2", " ".join(argv))
+        self.assertNotIn("proxy.example", " ".join(argv))
+        self.assertEqual(argv[argv.index("--args") + 1], "7")
+        self.assertEqual(dict(self.pairs(argv, "--setenv"))["LANG"], "C.UTF-8")
+        self.assertEqual(
+            bp.secret_args(environ, 7),
+            b"--setenv\0HTTPS_PROXY\0http://user:hunter2@proxy.example:3128\0--setenv\0NO_PROXY\0example\0",
+        )
+        self.assertEqual(bp.secret_args(environ, None), b"")
+
+    def test_the_environment_descriptor_gives_only_the_names_scripts_may_have(self):
+        read, write = os.pipe()
+        os.write(write, b"HTTPS_PROXY=http://p:3128\0LD_PRELOAD=/evil.so\0LANG=C\0junk\0PYTHONPATH=/x\0")
+        os.close(write)
+        self.assertEqual(bp.read_env(read), {"HTTPS_PROXY": "http://p:3128", "LANG": "C"})
 
     def test_home_and_the_n2c_state_are_not_mounted(self):
         argv, _ = self.argv(["observability"])
@@ -465,6 +499,48 @@ class Runs(Env):
         self.assertEqual(reply["exit"], bp.EXIT_TOO_MUCH_OUTPUT)
         self.assertLessEqual(len(reply["stdout"]), 50000)
         self.assertIn("more than 50000 bytes", reply["stderr"])
+
+    def test_a_script_that_cannot_be_started_gets_an_answer_not_a_closed_connection(self):
+        error = OSError(7, "Argument list too long")
+        with mock.patch.object(bp.subprocess, "Popen", side_effect=error):
+            reply = self.run_probe()
+        self.assertFalse(reply["ok"])
+        self.assertIn("could not be started", reply["error"])
+        self.assertTrue(self.cfg.slots.acquire(False), "the slot must be free again")
+        self.cfg.slots.release()
+
+    def test_a_proxy_password_reaches_the_script_but_not_a_command_line(self):
+        real = subprocess.Popen
+        seen = []
+
+        def spy(argv, **kw):
+            seen.append(list(argv))
+            return real(argv, **kw)
+
+        proxy = "http://user:hunter2@proxy.example:3128"
+        with mock.patch.object(bp.subprocess, "Popen", spy):
+            reply = self.run_probe(environ={"PATH": "/usr/bin:/bin", "HTTPS_PROXY": proxy})
+        self.assertEqual(json.loads(reply["stdout"])["proxy"], proxy)
+        self.assertFalse([a for argv in seen for a in argv if "hunter2" in a])
+
+    def test_the_mount_follows_the_directory_that_was_opened_even_if_its_path_is_replaced(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "ls.py"), "w") as handle:
+            handle.write("import os\nprint(sorted(os.listdir('.')))\n")
+        with open(os.path.join(self.work, "mine.txt"), "w") as handle:
+            handle.write("original")
+        other = os.path.join(self.d, "other")
+        os.makedirs(other)
+        with open(os.path.join(other, "secret.txt"), "w") as handle:
+            handle.write("host secret")
+        cfg = self.cfg
+        os.rename(self.work, os.path.join(self.d, "work-moved"))
+        os.symlink(other, self.work)
+        script = os.path.join(self.skills, "demo", "scripts", "ls.py")
+        argv = bp.sandbox_argv(cfg, script, [], self.work, {})
+        out = subprocess.run(
+            argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, pass_fds=tuple(cfg.pins.values()), check=False
+        )
+        self.assertEqual(out.stdout.decode().strip(), "['mine.txt']", out.stderr.decode())
 
     def test_too_many_runs_at_once_are_refused(self):
         held = [self.cfg.slots.acquire() for _ in range(bp.MAX_RUNS)]

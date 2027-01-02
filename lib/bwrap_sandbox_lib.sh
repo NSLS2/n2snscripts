@@ -2048,7 +2048,7 @@ _n2c_reserve() {
 build_n2c_passthrough() {
     [[ -z "${N2C_PASSTHROUGH[*]+x}" ]] && return 0
 
-    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin setsid_bin env_bin var
+    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin setsid_bin var
     local -a names=() kept=() allow=() cmd=() keep_env=()
     local -A mounted=() seen=()
     for name in "${N2C_TOKENS[@]+"${N2C_TOKENS[@]}"}"; do
@@ -2133,7 +2133,6 @@ build_n2c_passthrough() {
     bwrap_bin="$(resolve_trusted_bin bwrap)" || exit 1
     uv_bin="$(resolve_trusted_bin uv)" || exit 1
     setsid_bin="$(resolve_trusted_bin setsid)" || exit 1
-    env_bin="$(resolve_trusted_bin env)" || exit 1
 
     base="$(_n2c_runtime_dir)/nsls2/passthrough"
     sockdir="${base}/session.$$"
@@ -2156,17 +2155,18 @@ build_n2c_passthrough() {
             --creds "$(readlink -f -- "${root}")" --names "$(
                 IFS=,
                 echo "${names[*]}"
-            )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --bwrap "${bwrap_bin}" --uv "${uv_bin}" --ready-fd 3
+            )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --bwrap "${bwrap_bin}" --uv "${uv_bin}" --ready-fd 3 --env-fd 4
             "${allow[@]}")
-        # The helper starts with an empty environment plus the proxy and locale variables that the
-        # script's sandbox passes on: an inherited LD_PRELOAD, LD_LIBRARY_PATH, PYTHON* or the like
-        # cannot load code into the helper, which runs outside the sandbox with access to the tokens.
+        # The helper starts with an empty environment: an inherited LD_PRELOAD, LD_LIBRARY_PATH, PYTHON*
+        # or the like cannot load code into it, and it runs outside the sandbox with access to the tokens.
+        # The proxy and locale variables its scripts pass on reach it on descriptor 4 (NAME=VALUE, NUL
+        # separated), never on a command line or in an environment: a proxy URL can hold a password.
         for var in LANG LC_ALL HTTPS_PROXY https_proxy HTTP_PROXY http_proxy NO_PROXY no_proxy; do
             [[ -z "${!var+x}" ]] || keep_env+=("${var}=${!var}")
         done
         exec {fd}< <(
                      _net_hold_close_fds
-                                          exec -c "${env_bin}" "${keep_env[@]+"${keep_env[@]}"}" "${setsid_bin}" "${cmd[@]}" 3>&1 > /dev/null < /dev/null
+                                          exec -c "${setsid_bin}" "${cmd[@]}" 3>&1 4< <(printf '%s\0' "${keep_env[@]+"${keep_env[@]}"}") > /dev/null < /dev/null
         )
         IFS= read -r -t 30 ready <&"${fd}" || ready=""
         exec {fd}<&-

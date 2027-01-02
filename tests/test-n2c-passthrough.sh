@@ -205,7 +205,12 @@ HELPER_ARGS="$(pgrep -af -- "bwrap_passthrough.py serve --socket ${SOCK}" | head
 HELPER_PID="$(pgrep -f -- "bwrap_passthrough.py serve --socket ${SOCK}" | head -1)"
 HELPER_ENV="$(tr '\0' '\n' < "/proc/${HELPER_PID}/environ" 2> /dev/null)"
 check 'the helper does not inherit loader or Python variables' lacks "${HELPER_ENV}" 'nonexistent'
-check '... but keeps the proxy setting its scripts need' contains "${HELPER_ENV}" 'HTTPS_PROXY=http://proxy.example:3128'
+check 'the proxy setting is not in the helper environment' lacks "${HELPER_ENV}" 'proxy.example'
+HELPER_CMD="$(tr '\0' ' ' < "/proc/${HELPER_PID}/cmdline" 2> /dev/null)"
+check '... or on its command line (a proxy URL can hold a password)' lacks "${HELPER_CMD}" 'proxy.example'
+check 'the helper was told to read its settings from descriptor 4' contains "${HELPER_CMD}" '--env-fd 4'
+FD4="$(readlink "/proc/${HELPER_PID}/fd/4" 2> /dev/null || true)"
+check '... and has closed that pipe again' lacks "${FD4}" 'pipe:'
 check 'the helper got the launcher resolved bwrap' contains "${HELPER_ARGS}" '--bwrap /usr/bin/bwrap'
 check 'the helper got the launcher resolved uv' contains "${HELPER_ARGS}" '--uv /usr/bin/uv'
 check 'the working directory is an allowed directory' contains "${HELPER_ARGS}" "--allow-dir ${TMP}/work"
