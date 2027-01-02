@@ -65,6 +65,7 @@ import stat
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -446,14 +447,16 @@ def run_script(cfg, request, environ):
     started = time.time()
     if not cfg.slots.acquire(False):
         raise Refused("too many scripts are running; try again")
-    args_r = args_w = None
+    args_file = None
     try:
-        # The proxy settings go to bwrap on a descriptor (--args), not on its command line.
-        args_r, args_w = os.pipe()
+        # The proxy settings go to bwrap on a descriptor (--args), not on its command line. An anonymous file,
+        # not a pipe: a pipe would block the write before anything reads it when the settings are large.
+        args_file = tempfile.TemporaryFile()
+        args_r = args_file.fileno()
         data = secret_args(environ, args_r)
-        os.write(args_w, data)
-        os.close(args_w)
-        args_w = None
+        args_file.write(data)
+        args_file.flush()
+        args_file.seek(0)
         argv = sandbox_argv(cfg, script, tokens, cwd, environ, args_fd=args_r if data else None) + args
         try:
             proc = subprocess.Popen(
@@ -473,9 +476,8 @@ def run_script(cfg, request, environ):
             proc.stdout.close()
             proc.stderr.close()
     finally:
-        for fd in (args_r, args_w):
-            if fd is not None:
-                os.close(fd)
+        if args_file is not None:
+            args_file.close()
         cfg.slots.release()
     with cfg.lock:
         for name in tokens:

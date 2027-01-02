@@ -548,6 +548,15 @@ class Runs(Env):
         self.assertEqual(json.loads(reply["stdout"])["proxy"], proxy)
         self.assertFalse([a for argv in seen for a in argv if "hunter2" in a])
 
+    def test_settings_are_not_written_to_a_pipe_nobody_reads_yet(self):
+        used = []
+        real = bp.tempfile.TemporaryFile
+        with mock.patch.object(bp.tempfile, "TemporaryFile", lambda: used.append(1) or real()):
+            proxy = "http://user:hunter2@proxy.example:3128/" + "x" * 8000
+            reply = self.run_probe(environ={"PATH": "/usr/bin:/bin", "HTTPS_PROXY": proxy})
+        self.assertEqual(json.loads(reply["stdout"])["proxy"], proxy)
+        self.assertTrue(used)
+
     def test_the_mount_follows_the_directory_that_was_opened_even_if_its_path_is_replaced(self):
         with open(os.path.join(self.skills, "demo", "scripts", "ls.py"), "w") as handle:
             handle.write("import os\nprint(sorted(os.listdir('.')))\n")
