@@ -93,6 +93,9 @@ N2C_TOKENS=()
 # Token names requested with --n2c-passthrough (names, or "all").  Their tokens
 # are not mounted: build_n2c_passthrough starts a helper outside the sandbox.
 N2C_PASSTHROUGH=()
+# The token directories build_n2c_passthrough passes through (canonical paths):
+# verify_n2c_passthrough_not_exposed checks that no mount reaches them.
+N2C_PASSTHROUGH_TOKEN_DIRS=()
 # The token files build_n2c_token_mounts mounted (canonical paths).
 # shellcheck disable=SC2034  # read by the launchers (bwclaude)
 N2C_TOKEN_FILES=()
@@ -2007,8 +2010,8 @@ build_n2c_token_mounts() {
 build_n2c_passthrough() {
     [[ -z "${N2C_PASSTHROUGH[*]+x}" ]] && return 0
 
-    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir
-    local -a names=() allow=() cmd=()
+    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin
+    local -a names=() kept=() allow=() cmd=()
     local -A mounted=() seen=()
     for name in "${N2C_TOKENS[@]+"${N2C_TOKENS[@]}"}"; do
         mounted["${name}"]=1
@@ -2046,6 +2049,30 @@ build_n2c_passthrough() {
             fi
         done
     fi
+    # The same checks as --n2c-token: a token directory is a real directory with the
+    # owner of the credentials directory, and a token a regular file.  A symbolic
+    # link from one name to another token would pass the wrong token through.
+    om="$(_n2c_owner_mode "${root}")"
+    root_uid="${om%% *}"
+    for name in "${names[@]+"${names[@]}"}"; do
+        tdir="${root}/${name}"
+        if [[ -L "${tdir}" || -L "${tdir}/token" ]]; then
+            echo "Error: N2C token '${name}' in '${root}' is a symbolic link; refusing to pass it through." >&2
+            exit 1
+        fi
+        if [[ ! -d "${tdir}" ]]; then
+            echo "Warning: no N2C token '${name}' (${tdir} does not exist); not passed through." >&2
+            continue
+        fi
+        _n2c_require_private_dir "${tdir}" "N2C token directory" "${root_uid}"
+        if [[ -e "${tdir}/token" && ! -f "${tdir}/token" ]]; then
+            echo "Error: N2C token '${tdir}/token' must be a regular file. Refusing to pass it through." >&2
+            exit 1
+        fi
+        kept+=("${name}")
+        N2C_PASSTHROUGH_TOKEN_DIRS+=("${tdir}")
+    done
+    names=("${kept[@]+"${kept[@]}"}")
     if [[ ${#names[@]} -eq 0 ]]; then
         echo "Warning: --n2c-passthrough: no tokens to pass through (none found in '${root}', or all are mounted)." >&2
         return 0
@@ -2064,6 +2091,9 @@ build_n2c_passthrough() {
         exit 1
     fi
 
+    bwrap_bin="$(resolve_trusted_bin bwrap)" || exit 1
+    uv_bin="$(resolve_trusted_bin uv)" || exit 1
+
     base="$(_n2c_runtime_dir)/nsls2/passthrough"
     sockdir="${base}/session.$$"
     sock="${sockdir}/sock"
@@ -2073,15 +2103,19 @@ build_n2c_passthrough() {
             echo "Error: cannot create ${sockdir}." >&2
             exit 1
         }
-        for dir in "${_BIND_DIR}" "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
-            dir="$(readlink -f -- "${dir}" 2> /dev/null || true)"
+        # The directories the sandbox has read-write, as the mounts resolved them (a quoted
+        # ~ in --rw-path is expanded there too).
+        allow+=(--allow-dir "${_BIND_DIR}")
+        for dir in "${EXTRA_RW_PATHS[@]+"${EXTRA_RW_PATHS[@]}"}"; do
+            dir="$(validate_extra_path "${dir}" rw)" || exit 1
             [[ -d "${dir}" ]] && allow+=(--allow-dir "${dir}")
         done
         cmd=("${py}" -I -S "${helper}" serve --socket "${sock}" --parent "$$" --skills "${skills}" --table "${table}"
             --creds "$(readlink -f -- "${root}")" --names "$(
                 IFS=,
                 echo "${names[*]}"
-            )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --ready-fd 3 "${allow[@]}")
+            )" --session "${BWRAP_SESSION:-$$}" --cache-dir "${base}/cache" --bwrap "${bwrap_bin}" --uv "${uv_bin}" --ready-fd 3
+            "${allow[@]}")
         exec {fd}< <(
                      _net_hold_close_fds
                                           exec setsid "${cmd[@]}" 3>&1 > /dev/null < /dev/null
@@ -2131,6 +2165,42 @@ verify_n2c_state_not_exposed() {
                         if _is_prefix_of "${s}" "${t}" || _is_prefix_of "${t}" "${s}"; then
                             echo "Error: the mount of '${src}' would expose the N2C session directory '${state}' (it holds the refresh token)." >&2
                             echo "       Move N2C_STATE_DIR out of directories that the launcher mounts (for example ~/.npm, ~/.pixi, ~/.ccache)." >&2
+                            exit 1
+                        fi
+                    done
+                done
+                ;;
+        esac
+        i=$((i + 1 + _BWRAP_FLAG_ARITY))
+    done
+}
+
+# verify_n2c_passthrough_not_exposed
+#   Exit 1 when a bind mount in BWRAP_ARGS would put a passed-through token in
+#   the sandbox: its source is a token directory (N2C_PASSTHROUGH_TOKEN_DIRS),
+#   contains one (for example the credentials directory, or a directory above it
+#   that a cache mount binds read-write) or lies inside one.  Passing a token
+#   through only keeps it out of the sandbox if no other mount brings it back.
+#   A token asked for with --n2c-token is not in that list: it is mounted on
+#   purpose.  The sources are compared as written and with symlinks resolved.
+#
+#   Called by print_dry_run and launch_sandbox, after all mounts are built.
+verify_n2c_passthrough_not_exposed() {
+    local src src_canon flag s t i=0
+    [[ -n "${N2C_PASSTHROUGH_TOKEN_DIRS[*]+x}" ]] || return 0
+    while [[ ${i} -lt ${#BWRAP_ARGS[@]} ]]; do
+        flag="${BWRAP_ARGS[${i}]}"
+        _bwrap_flag_arity "${flag}"
+        case "${flag}" in
+            --bind | --bind-try | --ro-bind | --ro-bind-try | --dev-bind | --dev-bind-try)
+                src="${BWRAP_ARGS[$((i + 1))]}"
+                src_canon="$(readlink -f -- "${src}" 2> /dev/null || true)"
+                for s in "${src}" "${src_canon}"; do
+                    [[ -n "${s}" ]] || continue
+                    for t in "${N2C_PASSTHROUGH_TOKEN_DIRS[@]}"; do
+                        if _is_prefix_of "${s}" "${t}" || _is_prefix_of "${t}" "${s}"; then
+                            echo "Error: the mount of '${src}' would put the passed-through N2C token '${t##*/}' in the sandbox (${t})." >&2
+                            echo "       Keep N2SN_CREDS_DIR out of directories that the launcher mounts (for example ~/.cache, ~/Projects), or ask for the token with --n2c-token." >&2
                             exit 1
                         fi
                     done
@@ -6629,29 +6699,32 @@ resolve_env_bin() {
     exit 1
 }
 
-# resolve_bwrap_bin
-#   Echo the absolute path of the bwrap binary to run.
+# resolve_trusted_bin NAME
+#   Echo the absolute path of the program NAME to run, for the two programs
+#   that the launcher or the token passthrough helper starts on the host
+#   outside the sandbox: bwrap and uv.
 #
-#   bwrap is NOT looked up on PATH: the sandbox mounts directories a user can
-#   write to (for example ~/.npm), so a "bwrap" earlier on PATH could replace
-#   the sandbox itself on the next launch.  Instead:
-#     1. /opt/nsls2/bin/bwrap, an optional administrator-managed build, if it
+#   The program is NOT looked up on PATH: the sandbox mounts directories a user
+#   can write to (for example ~/.npm), so a "bwrap" or "uv" earlier on PATH
+#   could replace the program on the next launch.  Instead:
+#     1. /opt/nsls2/bin/NAME, an optional administrator-managed build, if it
 #        exists;
-#     2. otherwise the distribution's /usr/bin/bwrap.
+#     2. otherwise the distribution's /usr/bin/NAME.
 #   The resolved file must be owned by root and not writable by group or
-#   others; anything else is refused.  Exits with an error otherwise.
+#   others; anything else is refused.  Exits with an error otherwise (inside
+#   $(...) that ends only the subshell, so callers add `|| exit 1`).
 #
 #   The checks use /usr/bin/readlink and /usr/bin/stat by absolute path: a
 #   readlink or stat found through PATH could be planted in a user-writable
 #   directory and report a fabricated owner and mode.
-resolve_bwrap_bin() {
-    local _cand _real _stat _owner _mode
+resolve_trusted_bin() {
+    local _name="$1" _cand _real _stat _owner _mode
     local _readlink=/usr/bin/readlink _stat_bin=/usr/bin/stat
     if [[ ! -x "${_readlink}" || ! -x "${_stat_bin}" ]]; then
-        echo "Error: ${_readlink} and ${_stat_bin} are required to validate bwrap." >&2
+        echo "Error: ${_readlink} and ${_stat_bin} are required to validate ${_name}." >&2
         exit 1
     fi
-    for _cand in /opt/nsls2/bin/bwrap /usr/bin/bwrap; do
+    for _cand in "/opt/nsls2/bin/${_name}" "/usr/bin/${_name}"; do
         [[ -e "${_cand}" ]] || continue
         _real="$("${_readlink}" -f "${_cand}")"
         [[ -n "${_real}" && -f "${_real}" && -x "${_real}" ]] || {
@@ -6668,8 +6741,14 @@ resolve_bwrap_bin() {
         echo "${_real}"
         return 0
     done
-    echo "Error: cannot locate bwrap (/opt/nsls2/bin/bwrap and /usr/bin/bwrap are missing)." >&2
+    echo "Error: cannot locate ${_name} (/opt/nsls2/bin/${_name} and /usr/bin/${_name} are missing)." >&2
     exit 1
+}
+
+# resolve_bwrap_bin
+#   Echo the absolute path of the bwrap binary to run (see resolve_trusted_bin).
+resolve_bwrap_bin() {
+    resolve_trusted_bin bwrap
 }
 
 # _bwrap_flag_arity FLAG
@@ -6768,6 +6847,7 @@ pin_pixi_home_read_only() {
 
 print_dry_run() {
     verify_n2c_state_not_exposed
+    verify_n2c_passthrough_not_exposed
     _net_require_configured
     local _BWRAP_BIN _BASH_BIN
     _BWRAP_BIN="$(resolve_bwrap_bin)"
@@ -6902,6 +6982,7 @@ print_dry_run() {
 # to (see "File descriptor relay") and execs bwrap.
 launch_sandbox() {
     verify_n2c_state_not_exposed
+    verify_n2c_passthrough_not_exposed
     _net_require_configured
     local _BWRAP_BIN _ENV_BIN _BASH_BIN _n
     _BWRAP_BIN="$(resolve_bwrap_bin)"

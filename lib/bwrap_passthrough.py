@@ -4,8 +4,8 @@
 Standard library only; runs on Python 3.6 (RHEL 8 platform-python) and later.
 
     bwrap_passthrough.py serve --socket PATH --parent PID --skills DIR --table FILE --creds DIR
-        --names NAME[,NAME...] [--allow-dir DIR]... [--session ID] [--uv PATH] [--python VERSION]
-        [--cache-dir DIR] [--ready-fd N]
+        --names NAME[,NAME...] --bwrap PATH --uv PATH [--allow-dir DIR]... [--session ID]
+        [--python VERSION] --cache-dir DIR [--ready-fd N]
         The helper. The launcher starts it OUTSIDE the sandbox, one per session. It listens on a unix
         socket that the sandbox gets, and runs a skill script on request in a small sandbox of its own
         that holds the one token its skill is listed for. The agent's sandbox never has the token.
@@ -31,7 +31,12 @@ What it will and will not run:
   (mounted read-only), the --allow-dir directories, a private uv cache and the host's network. It has no
   HOME, no other token and no n2c session. Its environment is rebuilt from a short list, and uv is told to
   read no configuration, so a file in the working directory cannot change what runs.
-- A token is read for a run only if its name is in --names and its file is a regular file, not a symlink.
+- A token is read for a run only if its name is in --names, its directory is a real directory (not a
+  symlink) and its file is a regular file, not a symlink.
+- The programs it runs are the two it is given: --bwrap and --uv, absolute paths that the launcher resolved
+  and checked (root-owned, not writable by others). It never looks at PATH.
+- Limits: 32 connections open at once, 10 seconds to send the request, 30 seconds to take the reply,
+  8 runs at once, 600 seconds and 16 MiB of output per run (a script that goes over is killed).
 
 `tokens` returns, for each token: whether it is there, when the file changed, the claims an Entra access
 token carries (aud, scp, roles, upn, exp, iat) and how many scripts ran with it and how many failed.
@@ -45,6 +50,7 @@ import logging
 import logging.handlers
 import os
 import re
+import selectors
 import shutil
 import signal
 import socket
@@ -61,9 +67,14 @@ PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 MAX_REQUEST = 1 << 20
 MAX_ARG = 64 << 10
 MAX_OUTPUT = 16 << 20
+MAX_CONNECTIONS = 32
+REQUEST_TIMEOUT = 10
+REPLY_TIMEOUT = 30
 MAX_TOKEN_BYTES = 16 << 10
 MAX_EPOCH = 4102444800  # year 2100: a planted claim cannot break date formatting
 RUN_TIMEOUT = 600
+EXIT_TIMEOUT = 124
+EXIT_TOO_MUCH_OUTPUT = 125
 MAX_RUNS = 8
 DEFAULT_PYTHON = "3.12"
 TAG = "bwrap-passthrough"
@@ -112,7 +123,8 @@ class Config(object):
         self.creds = os.path.realpath(args.creds)
         self.names = set(n for n in args.names.split(",") if n)
         self.allow = [os.path.realpath(d) for d in args.allow_dir]
-        self.uv = args.uv or shutil.which("uv") or ""
+        self.bwrap = args.bwrap
+        self.uv = args.uv
         self.python = args.python
         self.cache = args.cache_dir
         with open(args.table) as handle:
@@ -131,12 +143,16 @@ class Config(object):
         return set(n for names in self.table.values() for n in names) & self.names
 
     def token_file(self, name):
-        path = os.path.join(self.creds, name, "token")
+        """The token file of NAME, or None: its directory must be a real directory that is not a symlink (a
+        link from one token's name to another's would mount the wrong token) and the file a regular file."""
+        directory = os.path.join(self.creds, name)
+        path = os.path.join(directory, "token")
         try:
-            st = os.lstat(path)
+            if not stat.S_ISDIR(os.lstat(directory).st_mode) or os.path.realpath(path) != path:
+                return None
+            if not stat.S_ISREG(os.lstat(path).st_mode):
+                return None
         except OSError:
-            return None
-        if not stat.S_ISREG(st.st_mode):
             return None
         return path
 
@@ -244,7 +260,7 @@ def resolve_args(args):
 def sandbox_argv(cfg, script, tokens, cwd, environ):
     """The bwrap command for one run, and the environment it is started with."""
     argv = [
-        "bwrap",
+        cfg.bwrap,
         "--die-with-parent",
         "--new-session",
         "--unshare-pid",
@@ -301,12 +317,55 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
     return argv
 
 
+def collect(proc, timeout, limit):
+    """(stdout, stderr, exit code, note) of a started script. The streams are read as they arrive and a script
+    that writes more than `limit` bytes to one of them, or runs longer than `timeout`, is killed: the helper's
+    memory is bounded whatever the script does."""
+    selector = selectors.DefaultSelector()
+    buffers = {}
+    for stream in (proc.stdout, proc.stderr):
+        buffers[stream.fileno()] = bytearray()
+        selector.register(stream, selectors.EVENT_READ)
+    deadline = time.time() + timeout
+    note = ""
+    while selector.get_map() and not note:
+        left = deadline - time.time()
+        if left <= 0:
+            note = "killed after %d seconds" % timeout
+            break
+        for key, _ in selector.select(min(left, 1.0)):
+            chunk = os.read(key.fd, 1 << 16)
+            if not chunk:
+                selector.unregister(key.fileobj)
+                continue
+            buffers[key.fd] += chunk
+            if len(buffers[key.fd]) > limit:
+                note = "killed: more than %d bytes of output" % limit
+                break
+    code = None
+    if not note:
+        try:
+            code = proc.wait(timeout=max(deadline - time.time(), 1))
+        except subprocess.TimeoutExpired:
+            note = "killed after %d seconds" % timeout
+    if note:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.wait()
+        code = EXIT_TIMEOUT if "seconds" in note else EXIT_TOO_MUCH_OUTPUT
+    selector.close()
+    out, err = buffers[proc.stdout.fileno()], buffers[proc.stderr.fileno()]
+    if note:
+        err += ("\nbwrap_passthrough: %s\n" % note).encode("utf-8")
+    return bytes(out[:limit]), bytes(err[: limit + 200]), code, note
+
+
 def run_script(cfg, request, environ):
     skill, script, tokens = resolve_script(cfg, request.get("script"))
     cwd = resolve_cwd(cfg, request.get("cwd"))
     args = resolve_args(request.get("args", []))
-    if not cfg.uv:
-        raise Refused("uv is not installed on the host")
     argv = sandbox_argv(cfg, script, tokens, cwd, environ) + args
     started = time.time()
     if not cfg.slots.acquire(False):
@@ -318,18 +377,15 @@ def run_script(cfg, request, environ):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
-            env={"PATH": environ.get("PATH", "/usr/bin:/bin")},
+            env={"PATH": "/usr/bin:/bin"},
         )
         try:
-            out, err = proc.communicate(timeout=RUN_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
-            out, err = proc.communicate()
-            err += b"\nbwrap_passthrough: killed after %d seconds\n" % RUN_TIMEOUT
-            proc.returncode = 124
+            out, err, code, _ = collect(proc, RUN_TIMEOUT, MAX_OUTPUT)
+        finally:
+            proc.stdout.close()
+            proc.stderr.close()
     finally:
         cfg.slots.release()
-    code = proc.returncode
     with cfg.lock:
         for name in tokens:
             stats = cfg.stats.setdefault(name, {"runs": 0, "failures": 0})
@@ -345,8 +401,8 @@ def run_script(cfg, request, environ):
     return {
         "ok": True,
         "exit": code,
-        "stdout": out[:MAX_OUTPUT].decode("utf-8", "replace"),
-        "stderr": err[:MAX_OUTPUT].decode("utf-8", "replace"),
+        "stdout": out.decode("utf-8", "replace"),
+        "stderr": err.decode("utf-8", "replace"),
     }
 
 
@@ -389,16 +445,25 @@ class Handler(socketserver.StreamRequestHandler):
         creds = self.request.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         if struct.unpack("3i", creds)[1] != os.getuid():
             return
-        line = self.rfile.readline(MAX_REQUEST + 1)
         try:
+            self.request.settimeout(REQUEST_TIMEOUT)
+            line = self.rfile.readline(MAX_REQUEST + 1)
             if len(line) > MAX_REQUEST:
                 raise ValueError("request too long")
             request = json.loads(line.decode("utf-8"))
-        except ValueError:
+        except socket.timeout:
+            log(cfg, "refused a client that did not send its request in %d seconds" % REQUEST_TIMEOUT)
+            return
+        except (OSError, ValueError):
             reply = {"ok": False, "error": "the request is not one line of JSON"}
         else:
             reply = handle_request(cfg, request)
-        self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
+        try:
+            self.request.settimeout(REPLY_TIMEOUT)
+            self.wfile.write((json.dumps(reply) + "\n").encode("utf-8"))
+            self.wfile.flush()
+        except OSError:
+            log(cfg, "a client did not take its reply")
 
 
 class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -406,11 +471,29 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
     def __init__(self, cfg):
         self.cfg = cfg
+        self.connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         old = os.umask(0o177)
         try:
             socketserver.UnixStreamServer.__init__(self, cfg.socket, Handler)
         finally:
             os.umask(old)
+
+    def verify_request(self, request, client_address):
+        """Refuse the connection at once when MAX_CONNECTIONS are open: no thread is started for it."""
+        if self.connections.acquire(False):
+            return True
+        try:
+            request.settimeout(1)
+            request.sendall(b'{"ok": false, "error": "the helper is busy: too many connections"}\n')
+        except OSError:
+            pass
+        return False
+
+    def process_request_thread(self, request, client_address):
+        try:
+            socketserver.ThreadingMixIn.process_request_thread(self, request, client_address)
+        finally:
+            self.connections.release()
 
 
 def watch_parent(pid, server):
@@ -489,7 +572,8 @@ def parser():
     one.add_argument("--names", required=True)
     one.add_argument("--allow-dir", action="append", default=[])
     one.add_argument("--session", default="")
-    one.add_argument("--uv", default="")
+    one.add_argument("--bwrap", required=True)
+    one.add_argument("--uv", required=True)
     one.add_argument("--python", default=DEFAULT_PYTHON)
     one.add_argument("--cache-dir", required=True)
     one.add_argument("--ready-fd", type=int)

@@ -356,14 +356,40 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   (`N2C_PASSTHROUGH_TABLE`, default `<skills>/_lib/passthrough.json`: `{"version": 1, "skills": {"loki-logs":
   ["observability"]}}`; a `"skill/path/script.py"` key overrides its skill). The working directory must lie in a
   directory the sandbox has read-write. Both variables are read on the host, so a test can point them at a
-  worktree; the agent cannot set them.
+  worktree; the agent cannot set them. **They are trusted host configuration:** if they name a directory the
+  agent can write, the agent can replace a listed script and have it run with its token. The default is the
+  deployed copy; pointing them elsewhere is for a test.
+- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap` and `uv` with
+  `resolve_trusted_bin` (`/opt/nsls2/bin/NAME`, else `/usr/bin/NAME`, and the file must be owned by root and not
+  writable by group or others) and gives the helper the two absolute paths. The helper never looks at PATH,
+  because a `uv` or `bwrap` earlier on PATH could be a file the agent can write. `resolve_bwrap_bin` is
+  `resolve_trusted_bin bwrap`, as before.
+- **The tokens are checked like `--n2c-token`'s.** A token directory must be a real directory (not a symbolic
+  link, which could make one name mount another token) with the owner of the credentials directory, and its
+  token a regular file; the helper checks the same again for every run. **No other mount may bring a passed-through
+  token back:** after all mounts are built the launch stops if any bind mount's source is a token directory,
+  contains one (the credentials directory, or a directory above it such as a cache that is mounted
+  read-write) or lies inside one. Keep `N2SN_CREDS_DIR` out of the directories the launcher mounts, and do not
+  give the credentials directory to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
 - **The script's sandbox** has read-only system directories, the skills, the table's tokens for that skill
   (read-only, and only those), the read-write directories of the agent's sandbox, a private `uv` cache and the
   **host's network**. It has no home, no other token and no n2c session. Its environment is rebuilt from a short
   list (proxy and locale variables only) and `uv` is told to read no configuration and no project, so a file
   in the working directory cannot change what runs. One sandbox starts per run: about 8 ms for bubblewrap and
   the script's own start-up, which is paid today as well.
-- **Runs are limited**: 8 at once, 600 seconds each, 16 MiB of output.
+- **Limit: read-only folders inside read-write ones are read-write there.** The helper mounts each read-write
+  directory of the agent's sandbox whole. A read-only mount inside one of them (a `--ro-path` under the working
+  directory or a `--rw-path`, or a folder the launcher itself protects there, such as a `.opencode` folder) is
+  **read-write for a passed-through script**. A script that writes to a path taken from its arguments could
+  therefore change a file the agent cannot. Before a skill goes in the table, review its scripts' arguments
+  for options that name a file to write, and check where it can write. Mirroring the agent's mounts in the
+  script's sandbox is not built.
+- **Runs and connections are limited.** A run may last 600 seconds and write 16 MiB to each of standard output
+  and standard error; a script that goes over is killed (exit status 124 for time, 125 for output) and what it
+  wrote up to the limit comes back. The helper reads the output as it arrives, so its memory is bounded. At
+  most 8 runs go at once. At most 32 connections are open at once: a further one is told "busy" and closed. A
+  client has 10 seconds to send its request line and 30 seconds to take the reply, so a client that sends
+  nothing or does not read holds nothing.
 - **Every run is logged** to the system log (tag `bwrap-passthrough`): session, script, exit status, seconds,
   working directory, token names and the start of the arguments.
 - **`tokens`** asks the helper what it holds: for each token whether it is there, when the file changed, the

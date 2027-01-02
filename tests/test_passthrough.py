@@ -16,6 +16,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -25,6 +26,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "lib"))
 import bwrap_passthrough as bp  # noqa: E402
 
 HELPER = os.path.join(HERE, "..", "lib", "bwrap_passthrough.py")
+BWRAP = shutil.which("bwrap") or "/usr/bin/bwrap"
 GH = "ghu_made_up_github_token_0001"
 
 
@@ -124,6 +126,8 @@ class Env(unittest.TestCase):
                 self.work,
                 "--cache-dir",
                 os.path.join(self.d, "cache"),
+                "--bwrap",
+                BWRAP,
                 "--uv",
                 self.uv,
             ]
@@ -183,6 +187,15 @@ class Tokens(Env):
         text = json.dumps(reply)
         self.assertNotIn(GH, text)
         self.assertNotIn(self.obs, text)
+
+    def test_a_token_directory_that_is_a_symlink_to_another_token_is_not_used(self):
+        os.rename(os.path.join(self.creds, "observability"), os.path.join(self.creds, "real-obs"))
+        os.symlink(os.path.join(self.creds, "github"), os.path.join(self.creds, "observability"))
+        cfg = self.config()
+        self.assertIsNone(cfg.token_file("observability"))
+        self.assertFalse(bp.describe_tokens(cfg)["tokens"]["observability"]["present"])
+        argv = bp.sandbox_argv(cfg, self.script, ["observability"], self.work, {})
+        self.assertNotIn(os.path.join(self.creds, "github", "token"), argv)
 
     def test_a_symlinked_or_missing_token_file_is_not_present(self):
         path = os.path.join(self.creds, "github", "token")
@@ -266,6 +279,14 @@ class Argv(Env):
 
     def pairs(self, argv, flag):
         return [tuple(argv[i + 1 : i + 3]) for i, a in enumerate(argv) if a == flag]
+
+    def test_the_programs_are_the_ones_the_launcher_gave_not_a_path_lookup(self):
+        argv, cfg = self.argv(["observability"])
+        self.assertEqual(argv[0], BWRAP)
+        self.assertTrue(os.path.isabs(argv[0]))
+        tail = argv[argv.index("--") + 1 :]
+        self.assertEqual(tail[0], os.path.realpath(self.uv))
+        self.assertEqual(argv.count(cfg.bwrap), 1)
 
     def test_only_the_named_tokens_are_mounted_read_only(self):
         argv, _ = self.argv(["observability"])
@@ -418,6 +439,17 @@ class Runs(Env):
         self.assertEqual(reply["exit"], 124)
         self.assertIn("killed", reply["stderr"])
 
+    def test_a_script_that_writes_too_much_is_killed_and_the_output_is_cut(self):
+        with open(os.path.join(self.skills, "demo", "scripts", "flood.py"), "w") as handle:
+            handle.write("import sys\nwhile True:\n    sys.stdout.write('x' * 100000)\n    sys.stdout.flush()\n")
+        with mock.patch.object(bp, "MAX_OUTPUT", 50000):
+            started = time.time()
+            reply = self.run_probe(script="demo/scripts/flood.py")
+        self.assertLess(time.time() - started, 15)
+        self.assertEqual(reply["exit"], bp.EXIT_TOO_MUCH_OUTPUT)
+        self.assertLessEqual(len(reply["stdout"]), 50000)
+        self.assertIn("more than 50000 bytes", reply["stderr"])
+
     def test_too_many_runs_at_once_are_refused(self):
         held = [self.cfg.slots.acquire() for _ in range(bp.MAX_RUNS)]
         self.assertTrue(all(held))
@@ -458,6 +490,8 @@ class Socket(Env):
                 self.work,
                 "--cache-dir",
                 os.path.join(self.d, "cache"),
+                "--bwrap",
+                BWRAP,
                 "--uv",
                 self.uv,
                 "--ready-fd",
@@ -519,6 +553,89 @@ class Socket(Env):
         self.holder.wait()
         self.helper.wait(timeout=15)
         self.assertFalse(os.path.exists(os.path.join(self.d, "run")))
+
+
+class Deadlines(Env):
+    """The helper's server in this process, with short limits."""
+
+    def start(self, connections=32, request_timeout=1, reply_timeout=1):
+        os.makedirs(os.path.join(self.d, "run"))
+        cfg = self.config()
+        for name, value in (
+            ("MAX_CONNECTIONS", connections),
+            ("REQUEST_TIMEOUT", request_timeout),
+            ("REPLY_TIMEOUT", reply_timeout),
+        ):
+            patch = mock.patch.object(bp, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.server = bp.Server(cfg)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.sock = cfg.socket
+
+    def connect(self):
+        conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.addCleanup(conn.close)
+        conn.settimeout(10)
+        conn.connect(self.sock)
+        return conn
+
+    def test_a_client_that_sends_nothing_is_closed_after_the_deadline(self):
+        self.start(request_timeout=1)
+        conn = self.connect()
+        started = time.time()
+        self.assertEqual(conn.recv(100), b"")
+        self.assertLess(time.time() - started, 5)
+
+    def test_a_client_that_sends_half_a_line_is_closed_too(self):
+        self.start(request_timeout=1)
+        conn = self.connect()
+        conn.sendall(b'{"op": "tok')
+        self.assertEqual(conn.recv(100), b"")
+
+    def test_the_helper_still_answers_after_a_silent_client(self):
+        self.start(request_timeout=1)
+        silent = self.connect()
+        time.sleep(1.5)
+        conn = self.connect()
+        conn.sendall(b'{"op": "tokens"}\n')
+        self.assertTrue(json.loads(conn.recv(65536).decode())["ok"])
+        self.assertEqual(silent.recv(100), b"")
+
+    def test_a_connection_over_the_cap_is_told_so_at_once(self):
+        self.start(connections=2, request_timeout=5)
+        held = [self.connect(), self.connect()]
+        time.sleep(0.3)
+        started = time.time()
+        extra = self.connect()
+        reply = json.loads(extra.recv(1000).decode())
+        self.assertFalse(reply["ok"])
+        self.assertIn("busy", reply["error"])
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual(len(held), 2)
+
+    def test_a_slot_is_free_again_when_a_connection_ends(self):
+        self.start(connections=1, request_timeout=1)
+        first = self.connect()
+        self.assertEqual(first.recv(100), b"")
+        time.sleep(0.3)
+        conn = self.connect()
+        conn.sendall(b'{"op": "tokens"}\n')
+        self.assertTrue(json.loads(conn.recv(65536).decode())["ok"])
+
+    def test_a_client_that_does_not_take_its_reply_does_not_keep_its_slot(self):
+        self.start(connections=1, reply_timeout=1)
+        big = {"ok": True, "pad": "x" * (16 << 20)}
+        with mock.patch.object(bp, "handle_request", lambda cfg, request: big):
+            slow = self.connect()
+            slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            slow.sendall(b'{"op": "tokens"}\n')
+            time.sleep(3)
+        conn = self.connect()
+        conn.sendall(b'{"op": "tokens"}\n')
+        self.assertTrue(json.loads(conn.recv(65536).decode())["ok"])
 
 
 class Table(Env):

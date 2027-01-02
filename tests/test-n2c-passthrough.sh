@@ -43,6 +43,8 @@ printf '{"version": 1, "skills": {"demo": ["observability", "github"]}}\n' > "${
 _n2c_require_plain_path() { :; }
 _n2c_require_sealed_ancestors() { :; }
 _n2c_require_private_dir() { :; }
+# bwrap and uv are resolved by the launcher (root-owned, never from PATH); a temporary directory cannot pass that.
+resolve_trusted_bin() { printf '/usr/bin/%s\n' "$1"; }
 export N2SN_CREDS_DIR="${TMP}/creds" XDG_RUNTIME_DIR="${TMP}/run"
 export N2C_PASSTHROUGH_SKILLS="${TMP}/skills"
 
@@ -111,6 +113,42 @@ rm -rf "${TMP}/nowhere"
 out="$( (N2SN_CREDS_DIR="${TMP}/nowhere" one_case p observability) 2>&1)"
 check 'a missing credentials directory only warns' contains "${out}" 'does not exist'
 
+# ── a symbolic link in place of a token directory ──────────────────────
+
+ln -s "${TMP}/creds/github" "${TMP}/creds/observability-link"
+out="$(one_case p observability-link)"
+check 'a token directory that is a symbolic link is refused' contains "${out}" 'is a symbolic link'
+out="$(one_case p all)"
+check 'all skips a symbolic link instead of following it' lacks "${out}" 'observability-link'
+rm -f "${TMP}/creds/observability-link"
+
+out="$(one_case p nosuchtoken p docs)"
+check 'a token without a directory only warns' contains "${out}" "no N2C token 'nosuchtoken'"
+check '... and the others go on' contains "${out}" 'N2SN_PASSTHROUGH='
+
+# ── another mount that would bring a passed-through token back ─────────
+
+exposed() { # exposed BIND_FLAG SOURCE [N2C ARGS...]: does verify stop the launch?  Run it in $(...): verify exits.
+    local flag="$1" src="$2"
+    shift 2
+    DRY_RUN=1
+    one_case "$@" > /dev/null
+    BWRAP_ARGS+=("${flag}" "${src}" "${src}")
+    verify_n2c_passthrough_not_exposed 2>&1
+}
+out="$(exposed --bind "${TMP}/creds" p all)"
+check 'a mount of the credentials directory is refused' contains "${out}" 'would put the passed-through N2C token'
+out="$(exposed --bind "${TMP}" p all)"
+check 'a mount of a directory above it is refused' contains "${out}" 'would put the passed-through N2C token'
+out="$(exposed --ro-bind "${TMP}/creds/observability/token" p all)"
+check 'a mount of one of the tokens is refused' contains "${out}" "'observability'"
+out="$(exposed --bind "${TMP}/work" p all)"
+check 'an unrelated mount is fine' lacks "${out}" 'Error'
+out="$(exposed --ro-bind "${TMP}/creds/docs/token" t docs p all)"
+check 'a token asked for with --n2c-token may be mounted' lacks "${out}" 'Error'
+out="$(exposed --bind "${TMP}/creds" t all p all)"
+check '... and with nothing passed through nothing is checked' lacks "${out}" 'Error'
+
 # ── a real launch of the helper ────────────────────────────────────────
 
 DRY_RUN=0
@@ -121,6 +159,8 @@ SANDBOX_ENV=()
 EXTRA_RW_PATHS=()
 _BIND_DIR="${TMP}/work"
 add_n2c_passthrough all
+mkdir -p "${TMP}/home/scratch"
+EXTRA_RW_PATHS=("${TMP}/home/scratch/../scratch")
 build_n2c_passthrough
 SOCK=""
 for kv in "${SANDBOX_ENV[@]}"; do
@@ -130,6 +170,12 @@ check 'the helper started and made its socket' test -S "${SOCK}"
 check 'the socket is private' test "$(stat -c %a "${SOCK}" 2> /dev/null)" = 600
 check 'the session directory is private' test "$(stat -c %a "${SOCK%/*}" 2> /dev/null)" = 700
 check 'the bind mount names the socket' contains "${BWRAP_ARGS[*]}" "--bind ${SOCK} ${SOCK}"
+HELPER_ARGS="$(pgrep -af -- "bwrap_passthrough.py serve --socket ${SOCK}" | head -1)"
+check 'the helper got the launcher resolved bwrap' contains "${HELPER_ARGS}" '--bwrap /usr/bin/bwrap'
+check 'the helper got the launcher resolved uv' contains "${HELPER_ARGS}" '--uv /usr/bin/uv'
+check 'the working directory is an allowed directory' contains "${HELPER_ARGS}" "--allow-dir ${TMP}/work"
+check 'an extra read-write path is given as the mounts resolved it' contains "${HELPER_ARGS}" "--allow-dir ${TMP}/home/scratch"
+check '... not as written' lacks "${HELPER_ARGS}" '/scratch/../scratch'
 out="$(N2SN_PASSTHROUGH="${SOCK}" python3 "${ROOT}/lib/bwrap_passthrough.py" tokens 2>&1)"
 check 'the helper answers and lists the three tokens' contains "${out}" '"observability"'
 check '... github too' contains "${out}" '"github"'
