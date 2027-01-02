@@ -50,6 +50,9 @@ _n2c_require_private_dir() { :; }
 resolve_trusted_bin() { printf '/usr/bin/%s\n' "$1"; }
 _trusted_python() { command -v python3; }
 export N2SN_CREDS_DIR="${TMP}/creds" XDG_RUNTIME_DIR="${TMP}/run"
+# resolve_common_paths sets these in a real launch, before any path is validated; the launcher's own shell may not
+# have them (a host shell often has no XDG_DATA_HOME), and the library runs with set -u.
+export XDG_CONFIG_HOME="${TMP}/xdg-config" XDG_DATA_HOME="${TMP}/xdg-data"
 export N2C_PASSTHROUGH_SKILLS="${TMP}/skills"
 
 # one_case [ARGS...]: a fresh state, then the args as --n2c-passthrough NAME / --n2c-token NAME pairs, then the build.
