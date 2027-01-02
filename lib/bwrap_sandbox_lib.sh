@@ -2235,10 +2235,19 @@ verify_n2c_state_not_exposed() {
 #   the reserved paths are compared as written and canonical (symlinks resolved,
 #   missing components allowed).
 #
+#   The helper's cache is always reserved, with or without --n2c-passthrough (it is
+#   kept between launches and run later with tokens mounted).
+#
 #   Called by print_dry_run and launch_sandbox, after all mounts are built.
 verify_n2c_passthrough_not_exposed() {
-    local src src_canon flag s t i=0
-    [[ -n "${N2C_PASSTHROUGH_RESERVED[*]+x}" ]] || return 0
+    local src src_canon flag s t i=0 cache cache_canon
+    local -a reserved=("${N2C_PASSTHROUGH_RESERVED[@]+"${N2C_PASSTHROUGH_RESERVED[@]}"}")
+    # The helper's cache outlives a launch, and a later launch with --n2c-passthrough runs what is in it with
+    # tokens mounted: every launch of every launcher keeps it out, whether or not it asked for passthrough.
+    cache="$(_n2c_runtime_dir)/nsls2/passthrough/cache"
+    reserved+=("${cache}")
+    cache_canon="$(readlink -m -- "${cache}" 2> /dev/null || true)"
+    [[ -z "${cache_canon}" || "${cache_canon}" == "${cache}" ]] || reserved+=("${cache_canon}")
     while [[ ${i} -lt ${#BWRAP_ARGS[@]} ]]; do
         flag="${BWRAP_ARGS[${i}]}"
         _bwrap_flag_arity "${flag}"
@@ -2248,7 +2257,7 @@ verify_n2c_passthrough_not_exposed() {
                 src_canon="$(readlink -m -- "${src}" 2> /dev/null || true)"
                 for s in "${src}" "${src_canon}"; do
                     [[ -n "${s}" ]] || continue
-                    for t in "${N2C_PASSTHROUGH_RESERVED[@]}"; do
+                    for t in "${reserved[@]}"; do
                         if _is_prefix_of "${s}" "${t}" || _is_prefix_of "${t}" "${s}"; then
                             echo "Error: the mount of '${src}' would expose '${t}', which --n2c-passthrough keeps out of the sandbox (a passed-through token, or the helper's cache)." >&2
                             echo "       Keep N2SN_CREDS_DIR and XDG_RUNTIME_DIR out of directories that the launcher mounts (for example ~/.cache, ~/Projects), or ask for the token with --n2c-token." >&2

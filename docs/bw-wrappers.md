@@ -378,7 +378,7 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   token or the helper's cache:** after all mounts are built the launch stops if any bind mount's source is a token
   directory or the cache (`$XDG_RUNTIME_DIR/nsls2/passthrough/cache`, whose Python the helper runs with a token
   mounted; compared as written and canonical, so a doubled slash or a symlink does not hide it), contains one (the credentials directory, or a directory above it such as a cache that is mounted
-  read-write) or lies inside one. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
+  read-write) or lies inside one. The cache is kept out of the sandbox by every launch of every launcher, with or without `--n2c-passthrough`, because it outlives a launch and a later passthrough launch runs what is in it. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
   launcher mounts, and do not give either to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
 - **An allowed directory is the directory that was opened at launch.** The helper opens each read-write directory
   once and hands that descriptor to every script's `bwrap`, which mounts it with `--bind-fd` (bubblewrap 0.6 and

@@ -174,6 +174,12 @@ ln -s "${TMP}/run/nsls2/passthrough/cache" "${TMP}/cache-alias"
 out="$(exposed --bind "${TMP}/cache-alias" p all)"
 check "... and through a symbolic link to it" contains "${out}" 'keeps out of the sandbox'
 rm -f "${TMP}/cache-alias"
+out="$(exposed --bind "${TMP}/run/nsls2/passthrough/cache")"
+check "the cache is kept out even when the launch asks for no passthrough" contains "${out}" 'keeps out of the sandbox'
+out="$(exposed --bind "${TMP}/run/nsls2")"
+check "... and so is a directory above it" contains "${out}" 'keeps out of the sandbox'
+out="$(exposed --bind "${TMP}/work")"
+check "... while an unrelated mount is fine without passthrough" lacks "${out}" 'Error'
 out="$(exposed --bind "${TMP}/run/nsls2" p all)"
 check "a mount of a directory above the helper's cache is refused" contains "${out}" 'keeps out of the sandbox'
 out="$(exposed --bind "${TMP}/work" p all)"
