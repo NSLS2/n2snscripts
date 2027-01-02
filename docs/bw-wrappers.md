@@ -127,6 +127,7 @@ Every `bw*` wrapper accepts these options:
 | `--rw-path PATH` | Read-write mount an existing path; its canonical target is mounted at the same canonical destination. Use only narrow paths. |
 | `--bwprofile NAME` | Start in the directory of profile `NAME`, mount its read-only and read-write paths and open its ports. See [Profiles](#profiles) |
 | `--n2c-token NAME` | Mount the N2C access token `NAME` read-only so skills in the sandbox can call NSLS-II APIs. May be repeated; `--n2c-token all` mounts every token present. Off by default. See [N2C access tokens](#n2c-access-tokens) |
+| `--n2c-passthrough NAME` | Like `--n2c-token`, but the token stays outside the sandbox: a helper on the host runs the skill scripts that need it. May be repeated, or `all`. `bwopencode2` only for now. See [N2C token passthrough](#n2c-token-passthrough) |
 | `--github-tokens` | Forward every `GH_TOKEN_*` environment variable into the sandbox so the agent can authenticate `gh`. Off by default. In `--dry-run` mode, token values are printed as `REDACTED`. Use per-command token selection inside the sandbox: `GH_TOKEN="$GH_TOKEN_NSLS2" gh pr list -R NSLS2/repo` |
 | `--no-sandbox-context` | Do not generate the [sandbox context file](#sandbox-context) that tells the agent what is mounted |
 | `--publish PORT[:SANDBOXPORT]` | Make a server in the sandbox reachable on the host at a per-user, per-session loopback address. May be repeated. See [Network](#network) |
@@ -329,6 +330,109 @@ unset and the plugin stays in its normal mode.
 
 `bla` sets no key and no `N2C_GATEWAY`: it runs `bwopencode2` only, and the
 gateway takes the account's app-only token alone.
+
+## N2C token passthrough
+
+`--n2c-token` puts the token file in the sandbox, so the agent can read it, copy it or call the service
+directly and skip the rules of the skill script. `--n2c-passthrough NAME` keeps the token out: a small helper
+(`lib/bwrap_passthrough.py`) runs on the host, outside the sandbox, and runs the skill script that needs the
+token in a second, smaller sandbox. The agent sees only what the script prints.
+
+```bash
+bwopencode2 --n2c-passthrough all --n2c-token slack
+```
+
+- **Only `bwopencode2` has the option so far.** The functions are in `lib/bwrap_sandbox_lib.sh`
+  (`add_n2c_passthrough`, `build_n2c_passthrough`), so another launcher needs the option and one call.
+- **A name given to both options stays mounted.** `--n2c-token all` leaves nothing to pass through (a
+  warning says so). `--n2c-passthrough all` is every token directory under the credentials directory that no
+  `--n2c-token` names.
+- **The sandbox gets one socket and one variable.** `N2SN_PASSTHROUGH` is the path of a unix socket, bound at the
+  same path. It sits in `$XDG_RUNTIME_DIR/nsls2/passthrough/session.PID/` (mode 0700, made by the launcher) and
+  is removed when the launcher's process has gone. The helper checks the peer's user id as well. Nothing is
+  started for `--dry-run`.
+- **The helper runs a script only if** it is under the deployed skills (`N2C_PASSTHROUGH_SKILLS`, default
+  `/etc/opencode/skills`, which the agent cannot write) and its skill is in the table
+  (`N2C_PASSTHROUGH_TABLE`, default `<skills>/_lib/passthrough.json`: `{"version": 1, "skills": {"loki-logs":
+  ["observability"]}}`; a `"skill/path/script.py"` key overrides its skill). The working directory must lie in a
+  directory the sandbox has read-write. Both variables are read on the host, so a test can point them at a
+  worktree; the agent cannot set them. **They are trusted host configuration:** if they name a directory the
+  agent can write, the agent can replace a listed script and have it run with its token. The default is the
+  deployed copy; pointing them elsewhere is for a test.
+- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv` and `setsid` with
+  `resolve_trusted_bin` (`/opt/nsls2/bin/NAME`, else `/usr/bin/NAME`, and the file must be owned by root and not
+  writable by group or others) and the helper's Python with `_trusted_python` (`/usr/libexec/platform-python`,
+  else `/usr/bin/python3`, same checks), and starts the helper from those absolute paths. The helper gets the
+  paths of `bwrap` and `uv` and never looks at PATH, because a program earlier on PATH could be a file the agent
+  can write. The helper starts with an empty environment (`exec -c setsid python ...`), so an inherited `LD_PRELOAD`,
+  `LD_LIBRARY_PATH` or `PYTHON*` cannot load code into a process that runs outside the sandbox. The proxy and
+  locale variables its scripts need reach it on descriptor 4 (`--env-fd`, NUL-separated `NAME=VALUE`), never on
+  a command line or in an environment, and it hands the proxy settings to each script's `bwrap` on a descriptor
+  as well (`--args`): a proxy URL can hold a password, and a command line can be read by other local users. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as
+  before. (The rest of the launcher still finds ordinary tools such as `mkdir` and `readlink` through PATH, as it
+  always did.)
+- **The tokens are checked like `--n2c-token`'s.** A token directory must be a real directory (not a symbolic
+  link, which could make one name mount another token) with the owner of the credentials directory, and its
+  token a regular file with that owner and no group write or permission for others (`_n2c_require_strict`); the
+  helper checks the directory and file type again for every run. **No other mount may bring back a passed-through
+  token or the helper's cache:** after all mounts are built the launch stops if any bind mount's source is a token
+  directory or the cache (`$XDG_RUNTIME_DIR/nsls2/passthrough/cache`, whose Python the helper runs with a token
+  mounted; compared as written and canonical, so a doubled slash or a symlink does not hide it), contains one (the credentials directory, or a directory above it such as a cache that is mounted
+  read-write) or lies inside one. The cache is kept out of the sandbox by every launch of every launcher, with or without `--n2c-passthrough`, because it outlives a launch and a later passthrough launch runs what is in it. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
+  launcher mounts, and do not give either to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
+- **An allowed directory is the directory that was opened at launch.** The helper opens each read-write directory
+  once and hands that descriptor to every script's `bwrap`, which mounts it with `--bind-fd` (bubblewrap 0.6 and
+  later). The agent can rename a directory or put a symlink in its place afterwards; the mount is still the
+  original directory, and a test checks this through a real `bwrap`. A `bwrap` without `--bind-fd` (RHEL 8's
+  0.4) gets `/proc/self/fd/N` instead, which it turns back into a path once before it mounts: there the agent
+  has a very short window to swap an ancestor, and the launch-time checks are the only protection.
+- **The script's sandbox** has read-only system directories, the skills, the table's tokens for that skill
+  (read-only, and only those), the read-write directories of the agent's sandbox, a private `uv` cache and the
+  **host's network**. It has no home, no other token and no n2c session. Its environment is rebuilt from a short
+  list (proxy and locale variables only) and `uv` is told to read no configuration and no project, so a file
+  in the working directory cannot change what runs. One sandbox starts per run: about 8 ms for bubblewrap and
+  the script's own start-up, which is paid today as well.
+- **Limit: read-only folders inside read-write ones are read-write there.** The helper mounts each read-write
+  directory of the agent's sandbox whole. A read-only mount inside one of them (a `--ro-path` under the working
+  directory or a `--rw-path`, or a folder the launcher itself protects there, such as a `.opencode` folder) is
+  **read-write for a passed-through script**. A script that writes to a path taken from its arguments could
+  therefore change a file the agent cannot. Before a skill goes in the table, review its scripts' arguments
+  for options that name a file to write, and check where it can write. Mirroring the agent's mounts in the
+  script's sandbox is not built.
+- **bubblewrap versions.** The script's sandbox uses only options that bubblewrap 0.4.0 (RHEL 8) has:
+  `--die-with-parent`, `--new-session`, `--unshare-pid|ipc|uts`, `--ro-bind`, `--ro-bind-try`, `--bind`,
+  `--symlink`, `--proc`, `--dev`, `--tmpfs`, `--chdir`, `--setenv` and `--args`. It does **not** use
+  `--clearenv` (0.4.0 has no such option: `Unknown option --clearenv`); instead the helper starts `bwrap` with
+  `PATH` as its whole environment, and the sandbox inherits that. `--bind-fd` is used when `bwrap --help` lists
+  it (the RHEL 8.10 package `bubblewrap-0.4.0-3.el8_10` does, and a probe bound a directory with it) and the
+  `/proc/self/fd/N` form otherwise. `Scratch/bwrap-compat-check.sh` probes each option on a host.
+- **Arguments are counted in bytes**, as the kernel does: 64 KiB for one, 256 KiB for all of them in a request
+  (a terminator and a pointer for each included), at most 1024 arguments. A script that still cannot be started
+  gets an error answer, not a closed connection.
+- **Runs and connections are limited.** A run may last 600 seconds and write 16 MiB to each of standard output
+  and standard error; a script that goes over is killed (exit status 124 for time, 125 for output) and what it
+  wrote up to the limit comes back. The helper reads the output as it arrives, so its memory is bounded. At
+  most 8 runs go at once. At most 32 connections are open at once: a further one is told "busy" and closed. A
+  client has 10 seconds in total to send its request line (not per read, so a client that sends a byte every
+  few seconds is cut off too) and 30 seconds to take the reply.
+- **Every run is logged** to the system log (tag `bwrap-passthrough`): session, script, exit status, seconds,
+  working directory, token names and the start of the arguments.
+- **`tokens`** asks the helper what it holds: for each token whether it is there, when the file changed, the
+  claims of an Entra token (`aud`, `scp`, `roles`, `upn`, `exp`, `iat`), the skills that use it and the number of
+  runs and failures with the last failure. Never a value.
+
+The client for tests is in the same file. In the sandbox:
+
+```bash
+python3 lib/bwrap_passthrough.py tokens
+python3 lib/bwrap_passthrough.py call mimir-metrics/scripts/mimir.py labels
+```
+
+Not done yet: the skills' library sending a script to the helper by itself when it finds no token file (the
+client above does it by hand), the table in the deployed skills, and the other launchers.
+
+Tests: `tests/test_passthrough.py` (the helper, real sandboxes with a fake `uv`) and
+`tests/test-n2c-passthrough.sh` (the launcher functions and a real helper start).
 
 ## Sandbox context
 

@@ -224,6 +224,7 @@ chmod +x "${T}/fake-bwrap"
 cat > "${T}/launch.sh" << 'EOF'
 source "$1"
 verify_n2c_state_not_exposed() { :; }
+verify_n2c_passthrough_not_exposed() { :; }
 _net_require_configured() { :; }
 _net_print_report() { :; }
 _net_log_start() { :; }
