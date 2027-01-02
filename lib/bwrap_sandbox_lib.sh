@@ -93,9 +93,10 @@ N2C_TOKENS=()
 # Token names requested with --n2c-passthrough (names, or "all").  Their tokens
 # are not mounted: build_n2c_passthrough starts a helper outside the sandbox.
 N2C_PASSTHROUGH=()
-# The token directories build_n2c_passthrough passes through (canonical paths):
-# verify_n2c_passthrough_not_exposed checks that no mount reaches them.
-N2C_PASSTHROUGH_TOKEN_DIRS=()
+# What build_n2c_passthrough keeps out of the sandbox (canonical paths): the token
+# directories it passes through and the helper's cache.  verify_n2c_passthrough_not_exposed
+# checks that no mount reaches them.
+N2C_PASSTHROUGH_RESERVED=()
 # The token files build_n2c_token_mounts mounted (canonical paths).
 # shellcheck disable=SC2034  # read by the launchers (bwclaude)
 N2C_TOKEN_FILES=()
@@ -1991,6 +1992,28 @@ build_n2c_token_mounts() {
     fi
 }
 
+# _trusted_python
+#   Echo the absolute path of a root-managed Python 3 for the passthrough
+#   helper: /usr/libexec/platform-python (RHEL 8), else /usr/bin/python3, owned by
+#   root and not writable by group or others.  Never PATH: an interpreter found
+#   there could be a file the agent can write, and the helper runs on the host
+#   outside the sandbox.  The checks use /usr/bin/readlink and /usr/bin/stat, as
+#   resolve_trusted_bin does.  Returns 1 when there is none.
+_trusted_python() {
+    local _cand _real _om
+    for _cand in /usr/libexec/platform-python /usr/bin/python3; do
+        [[ -e "${_cand}" ]] || continue
+        _real="$(/usr/bin/readlink -f "${_cand}")"
+        [[ -n "${_real}" && -x "${_real}" ]] || continue
+        _om="$(/usr/bin/stat -c '%u %a' "${_real}")"
+        if [[ "${_om%% *}" == 0 ]] && (((8#${_om#* } & 8#022) == 0)); then
+            echo "${_real}"
+            return 0
+        fi
+    done
+    return 1
+}
+
 # build_n2c_passthrough
 #   Start the token passthrough helper (lib/bwrap_passthrough.py, see "N2C
 #   token passthrough" in docs/bw-wrappers.md) for the tokens requested with
@@ -2010,7 +2033,7 @@ build_n2c_token_mounts() {
 build_n2c_passthrough() {
     [[ -z "${N2C_PASSTHROUGH[*]+x}" ]] && return 0
 
-    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin
+    local root name tdir want_all=0 py helper base sockdir sock skills table ready fd dir om root_uid bwrap_bin uv_bin setsid_bin
     local -a names=() kept=() allow=() cmd=()
     local -A mounted=() seen=()
     for name in "${N2C_TOKENS[@]+"${N2C_TOKENS[@]}"}"; do
@@ -2069,8 +2092,9 @@ build_n2c_passthrough() {
             echo "Error: N2C token '${tdir}/token' must be a regular file. Refusing to pass it through." >&2
             exit 1
         fi
+        [[ ! -e "${tdir}/token" ]] || _n2c_require_strict "${tdir}/token" "N2C token" "${root_uid}"
         kept+=("${name}")
-        N2C_PASSTHROUGH_TOKEN_DIRS+=("${tdir}")
+        N2C_PASSTHROUGH_RESERVED+=("${tdir}")
     done
     names=("${kept[@]+"${kept[@]}"}")
     if [[ ${#names[@]} -eq 0 ]]; then
@@ -2084,19 +2108,21 @@ build_n2c_passthrough() {
         echo "Error: --n2c-passthrough needs the skills in '${skills}' and the table '${table}' (which skill uses which token); one of them is missing." >&2
         exit 1
     fi
-    py="$(_net_python)"
+    py="$(_trusted_python)" || py=""
     helper="${BASH_SOURCE[0]%/*}/bwrap_passthrough.py"
     if [[ -z "${py}" || ! -f "${helper}" ]]; then
-        echo "Error: --n2c-passthrough needs python3 and ${helper}." >&2
+        echo "Error: --n2c-passthrough needs a root-owned Python 3 (/usr/libexec/platform-python or /usr/bin/python3) and ${helper}." >&2
         exit 1
     fi
 
     bwrap_bin="$(resolve_trusted_bin bwrap)" || exit 1
     uv_bin="$(resolve_trusted_bin uv)" || exit 1
+    setsid_bin="$(resolve_trusted_bin setsid)" || exit 1
 
     base="$(_n2c_runtime_dir)/nsls2/passthrough"
     sockdir="${base}/session.$$"
     sock="${sockdir}/sock"
+    N2C_PASSTHROUGH_RESERVED+=("${base}/cache")
     if [[ "${DRY_RUN:-0}" -eq 0 ]]; then
         mkdir -p -- "${base}" && chmod 0700 -- "${base}"
         mkdir -m 0700 -- "${sockdir}" || {
@@ -2118,7 +2144,7 @@ build_n2c_passthrough() {
             "${allow[@]}")
         exec {fd}< <(
                      _net_hold_close_fds
-                                          exec setsid "${cmd[@]}" 3>&1 > /dev/null < /dev/null
+                                          exec "${setsid_bin}" "${cmd[@]}" 3>&1 > /dev/null < /dev/null
         )
         IFS= read -r -t 30 ready <&"${fd}" || ready=""
         exec {fd}<&-
@@ -2176,18 +2202,20 @@ verify_n2c_state_not_exposed() {
 }
 
 # verify_n2c_passthrough_not_exposed
-#   Exit 1 when a bind mount in BWRAP_ARGS would put a passed-through token in
-#   the sandbox: its source is a token directory (N2C_PASSTHROUGH_TOKEN_DIRS),
-#   contains one (for example the credentials directory, or a directory above it
-#   that a cache mount binds read-write) or lies inside one.  Passing a token
-#   through only keeps it out of the sandbox if no other mount brings it back.
-#   A token asked for with --n2c-token is not in that list: it is mounted on
-#   purpose.  The sources are compared as written and with symlinks resolved.
+#   Exit 1 when a bind mount in BWRAP_ARGS would put into the sandbox something
+#   that passthrough keeps out (N2C_PASSTHROUGH_RESERVED: a passed-through token
+#   directory, or the helper's cache, whose Python the helper runs with a token
+#   mounted): its source is one of them, contains one (for example the
+#   credentials directory, or a directory above it that a cache mount binds
+#   read-write) or lies inside one.  Passing a token through only keeps it out of
+#   the sandbox if no other mount brings it back.  A token asked for with
+#   --n2c-token is not in that list: it is mounted on purpose.  The sources are
+#   compared as written and with symlinks resolved.
 #
 #   Called by print_dry_run and launch_sandbox, after all mounts are built.
 verify_n2c_passthrough_not_exposed() {
     local src src_canon flag s t i=0
-    [[ -n "${N2C_PASSTHROUGH_TOKEN_DIRS[*]+x}" ]] || return 0
+    [[ -n "${N2C_PASSTHROUGH_RESERVED[*]+x}" ]] || return 0
     while [[ ${i} -lt ${#BWRAP_ARGS[@]} ]]; do
         flag="${BWRAP_ARGS[${i}]}"
         _bwrap_flag_arity "${flag}"
@@ -2197,10 +2225,10 @@ verify_n2c_passthrough_not_exposed() {
                 src_canon="$(readlink -f -- "${src}" 2> /dev/null || true)"
                 for s in "${src}" "${src_canon}"; do
                     [[ -n "${s}" ]] || continue
-                    for t in "${N2C_PASSTHROUGH_TOKEN_DIRS[@]}"; do
+                    for t in "${N2C_PASSTHROUGH_RESERVED[@]}"; do
                         if _is_prefix_of "${s}" "${t}" || _is_prefix_of "${t}" "${s}"; then
-                            echo "Error: the mount of '${src}' would put the passed-through N2C token '${t##*/}' in the sandbox (${t})." >&2
-                            echo "       Keep N2SN_CREDS_DIR out of directories that the launcher mounts (for example ~/.cache, ~/Projects), or ask for the token with --n2c-token." >&2
+                            echo "Error: the mount of '${src}' would expose '${t}', which --n2c-passthrough keeps out of the sandbox (a passed-through token, or the helper's cache)." >&2
+                            echo "       Keep N2SN_CREDS_DIR and XDG_RUNTIME_DIR out of directories that the launcher mounts (for example ~/.cache, ~/Projects), or ask for the token with --n2c-token." >&2
                             exit 1
                         fi
                     done

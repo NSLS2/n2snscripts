@@ -34,7 +34,10 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 mkdir -p "${TMP}/creds/observability" "${TMP}/creds/github" "${TMP}/creds/docs" "${TMP}/skills/_lib" "${TMP}/work" "${TMP}/run"
 chmod 700 "${TMP}/creds" "${TMP}/creds"/*
-for n in observability github docs; do printf 'made-up-token' > "${TMP}/creds/${n}/token"; done
+for n in observability github docs; do
+    printf 'made-up-token' > "${TMP}/creds/${n}/token"
+    chmod 600 "${TMP}/creds/${n}/token"
+done
 mkdir -p "${TMP}/skills/demo/scripts"
 printf 'print(1)\n' > "${TMP}/skills/demo/scripts/x.py"
 printf '{"version": 1, "skills": {"demo": ["observability", "github"]}}\n' > "${TMP}/skills/_lib/passthrough.json"
@@ -45,6 +48,7 @@ _n2c_require_sealed_ancestors() { :; }
 _n2c_require_private_dir() { :; }
 # bwrap and uv are resolved by the launcher (root-owned, never from PATH); a temporary directory cannot pass that.
 resolve_trusted_bin() { printf '/usr/bin/%s\n' "$1"; }
+_trusted_python() { command -v python3; }
 export N2SN_CREDS_DIR="${TMP}/creds" XDG_RUNTIME_DIR="${TMP}/run"
 export N2C_PASSTHROUGH_SKILLS="${TMP}/skills"
 
@@ -126,6 +130,23 @@ out="$(one_case p nosuchtoken p docs)"
 check 'a token without a directory only warns' contains "${out}" "no N2C token 'nosuchtoken'"
 check '... and the others go on' contains "${out}" 'N2SN_PASSTHROUGH='
 
+# ── a token file that others could write, the programs the helper starts ─
+
+chmod 660 "${TMP}/creds/observability/token"
+out="$(one_case p observability)"
+check 'a group-writable token file is refused' contains "${out}" 'must not be writable by its group'
+chmod 600 "${TMP}/creds/observability/token"
+out="$(
+    eval '_trusted_python() { return 1; }'
+    one_case p observability
+)"
+check 'no root-owned python is an error' contains "${out}" 'needs a root-owned Python 3'
+out="$(
+    eval 'resolve_trusted_bin() { [[ "$1" != setsid ]] && printf "/usr/bin/%s\n" "$1"; }'
+    one_case p observability
+)"
+check 'setsid that is not trusted stops the launch, like bwrap and uv' lacks "${out}" 'ARGS '
+
 # ── another mount that would bring a passed-through token back ─────────
 
 exposed() { # exposed BIND_FLAG SOURCE [N2C ARGS...]: does verify stop the launch?  Run it in $(...): verify exits.
@@ -137,11 +158,15 @@ exposed() { # exposed BIND_FLAG SOURCE [N2C ARGS...]: does verify stop the launc
     verify_n2c_passthrough_not_exposed 2>&1
 }
 out="$(exposed --bind "${TMP}/creds" p all)"
-check 'a mount of the credentials directory is refused' contains "${out}" 'would put the passed-through N2C token'
+check 'a mount of the credentials directory is refused' contains "${out}" 'keeps out of the sandbox'
 out="$(exposed --bind "${TMP}" p all)"
-check 'a mount of a directory above it is refused' contains "${out}" 'would put the passed-through N2C token'
+check 'a mount of a directory above it is refused' contains "${out}" 'keeps out of the sandbox'
 out="$(exposed --ro-bind "${TMP}/creds/observability/token" p all)"
-check 'a mount of one of the tokens is refused' contains "${out}" "'observability'"
+check 'a mount of one of the tokens is refused' contains "${out}" "${TMP}/creds/observability"
+out="$(exposed --bind "${TMP}/run/nsls2/passthrough/cache" p all)"
+check "a mount of the helper's cache is refused" contains "${out}" "passthrough/cache"
+out="$(exposed --bind "${TMP}/run/nsls2" p all)"
+check "a mount of a directory above the helper's cache is refused" contains "${out}" 'keeps out of the sandbox'
 out="$(exposed --bind "${TMP}/work" p all)"
 check 'an unrelated mount is fine' lacks "${out}" 'Error'
 out="$(exposed --ro-bind "${TMP}/creds/docs/token" t docs p all)"

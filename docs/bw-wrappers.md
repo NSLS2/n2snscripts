@@ -359,18 +359,25 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   worktree; the agent cannot set them. **They are trusted host configuration:** if they name a directory the
   agent can write, the agent can replace a listed script and have it run with its token. The default is the
   deployed copy; pointing them elsewhere is for a test.
-- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap` and `uv` with
+- **The programs come from the launcher, not from PATH.** The launcher resolves `bwrap`, `uv` and `setsid` with
   `resolve_trusted_bin` (`/opt/nsls2/bin/NAME`, else `/usr/bin/NAME`, and the file must be owned by root and not
-  writable by group or others) and gives the helper the two absolute paths. The helper never looks at PATH,
-  because a `uv` or `bwrap` earlier on PATH could be a file the agent can write. `resolve_bwrap_bin` is
-  `resolve_trusted_bin bwrap`, as before.
+  writable by group or others) and the helper's Python with `_trusted_python` (`/usr/libexec/platform-python`,
+  else `/usr/bin/python3`, same checks), and starts the helper from those absolute paths. The helper gets the
+  paths of `bwrap` and `uv` and never looks at PATH, because a program earlier on PATH could be a file the agent
+  can write. `resolve_bwrap_bin` is `resolve_trusted_bin bwrap`, as before. (The rest of the launcher still finds
+  ordinary tools such as `mkdir` and `readlink` through PATH, as it always did.)
 - **The tokens are checked like `--n2c-token`'s.** A token directory must be a real directory (not a symbolic
   link, which could make one name mount another token) with the owner of the credentials directory, and its
-  token a regular file; the helper checks the same again for every run. **No other mount may bring a passed-through
-  token back:** after all mounts are built the launch stops if any bind mount's source is a token directory,
-  contains one (the credentials directory, or a directory above it such as a cache that is mounted
-  read-write) or lies inside one. Keep `N2SN_CREDS_DIR` out of the directories the launcher mounts, and do not
-  give the credentials directory to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
+  token a regular file with that owner and no group write or permission for others (`_n2c_require_strict`); the
+  helper checks the directory and file type again for every run. **No other mount may bring back a passed-through
+  token or the helper's cache:** after all mounts are built the launch stops if any bind mount's source is a token
+  directory or the cache (`$XDG_RUNTIME_DIR/nsls2/passthrough/cache`, whose Python the helper runs with a token
+  mounted), contains one (the credentials directory, or a directory above it such as a cache that is mounted
+  read-write) or lies inside one. Keep `N2SN_CREDS_DIR` and `XDG_RUNTIME_DIR` out of the directories the
+  launcher mounts, and do not give either to `--ro-path` or `--rw-path` together with `--n2c-passthrough`.
+- **An allowed directory is the directory that was opened at launch.** The helper opens each read-write directory
+  once and hands that descriptor to every script's `bwrap`, which mounts it from `/proc/self/fd/N`. The agent can
+  rename a directory or put a symlink in its place afterwards; the mount is still the original directory.
 - **The script's sandbox** has read-only system directories, the skills, the table's tokens for that skill
   (read-only, and only those), the read-write directories of the agent's sandbox, a private `uv` cache and the
   **host's network**. It has no home, no other token and no n2c session. Its environment is rebuilt from a short
@@ -388,8 +395,8 @@ bwopencode2 --n2c-passthrough all --n2c-token slack
   and standard error; a script that goes over is killed (exit status 124 for time, 125 for output) and what it
   wrote up to the limit comes back. The helper reads the output as it arrives, so its memory is bounded. At
   most 8 runs go at once. At most 32 connections are open at once: a further one is told "busy" and closed. A
-  client has 10 seconds to send its request line and 30 seconds to take the reply, so a client that sends
-  nothing or does not read holds nothing.
+  client has 10 seconds in total to send its request line (not per read, so a client that sends a byte every
+  few seconds is cut off too) and 30 seconds to take the reply.
 - **Every run is logged** to the system log (tag `bwrap-passthrough`): session, script, exit status, seconds,
   working directory, token names and the start of the arguments.
 - **`tokens`** asks the helper what it holds: for each token whether it is there, when the file changed, the

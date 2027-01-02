@@ -123,6 +123,11 @@ class Config(object):
         self.creds = os.path.realpath(args.creds)
         self.names = set(n for n in args.names.split(",") if n)
         self.allow = [os.path.realpath(d) for d in args.allow_dir]
+        # Each allowed directory is opened once, here, and handed to every bwrap as an inherited descriptor that
+        # it mounts from /proc/self/fd/N: the agent can rename a directory or put a symlink in its place, but
+        # the mount stays the directory it was. (/proc/PID/fd/N of the helper would not do: bwrap enters a user
+        # namespace before it opens its sources, and is then not allowed into the helper's descriptors.)
+        self.pins = dict((d, os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)) for d in self.allow)
         self.bwrap = args.bwrap
         self.uv = args.uv
         self.python = args.python
@@ -284,7 +289,7 @@ def sandbox_argv(cfg, script, tokens, cwd, environ):
         argv += ["--ro-bind", uv, uv]
     argv += ["--bind", cfg.cache, cfg.cache]
     for root in cfg.allow:
-        argv += ["--bind", root, root]
+        argv += ["--bind", "/proc/self/fd/%d" % cfg.pins[root], root]
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": "/tmp",
@@ -377,6 +382,7 @@ def run_script(cfg, request, environ):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
+            pass_fds=tuple(cfg.pins.values()),
             env={"PATH": "/usr/bin:/bin"},
         )
         try:
@@ -439,6 +445,23 @@ def handle_request(cfg, request, environ=None):
         return {"ok": False, "error": str(err)}
 
 
+def read_line(conn, limit, timeout):
+    """One line from the connection, with a deadline for the whole line (not for each read: a client that
+    sends a byte every few seconds would otherwise hold its slot for ever). Raises socket.timeout."""
+    deadline = time.monotonic() + timeout
+    data = b""
+    while b"\n" not in data and len(data) <= limit:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise socket.timeout()
+        conn.settimeout(left)
+        chunk = conn.recv(65536)
+        if not chunk:
+            break
+        data += chunk
+    return data.split(b"\n", 1)[0] if len(data) <= limit else data
+
+
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         cfg = self.server.cfg
@@ -446,8 +469,7 @@ class Handler(socketserver.StreamRequestHandler):
         if struct.unpack("3i", creds)[1] != os.getuid():
             return
         try:
-            self.request.settimeout(REQUEST_TIMEOUT)
-            line = self.rfile.readline(MAX_REQUEST + 1)
+            line = read_line(self.request, MAX_REQUEST, REQUEST_TIMEOUT)
             if len(line) > MAX_REQUEST:
                 raise ValueError("request too long")
             request = json.loads(line.decode("utf-8"))

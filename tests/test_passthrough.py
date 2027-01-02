@@ -345,8 +345,24 @@ class Argv(Env):
     def test_the_skills_are_read_only_and_the_allowed_directory_is_writable(self):
         argv, cfg = self.argv([])
         self.assertIn((self.skills, self.skills), self.pairs(argv, "--ro-bind"))
-        self.assertIn((self.work, self.work), self.pairs(argv, "--bind"))
+        pin = "/proc/self/fd/%d" % cfg.pins[self.work]
+        self.assertIn((pin, self.work), self.pairs(argv, "--bind"))
+        self.assertNotIn((self.work, self.work), self.pairs(argv, "--bind"))
         self.assertNotIn((self.skills, self.skills), self.pairs(argv, "--bind"))
+
+    def test_an_allowed_directory_stays_the_one_that_was_opened_when_its_path_is_replaced(self):
+        cfg = self.config()
+        with open(os.path.join(self.work, "mine.txt"), "w") as handle:
+            handle.write("original")
+        other = os.path.join(self.d, "other")
+        os.makedirs(other)
+        with open(os.path.join(other, "secret.txt"), "w") as handle:
+            handle.write("host secret")
+        os.rename(self.work, os.path.join(self.d, "work-moved"))
+        os.symlink(other, self.work)
+        source = dict(self.pairs(bp.sandbox_argv(cfg, self.script, [], self.work, {}), "--bind"))
+        pinned = [src for src, dest in source.items() if dest == self.work][0]
+        self.assertEqual(os.listdir(pinned), ["mine.txt"])
 
     def test_home_and_the_n2c_state_are_not_mounted(self):
         argv, _ = self.argv(["observability"])
@@ -587,6 +603,31 @@ class Deadlines(Env):
         conn = self.connect()
         started = time.time()
         self.assertEqual(conn.recv(100), b"")
+        self.assertLess(time.time() - started, 5)
+
+    def test_a_client_that_sends_a_byte_at_a_time_is_cut_off_by_the_whole_request_deadline(self):
+        self.start(request_timeout=1)
+        conn = self.connect()
+        started = time.time()
+        closed = False
+        for byte in b'{"op": "tokens"' + b" " * 40:
+            try:
+                conn.sendall(bytes([byte]))
+            except OSError:
+                closed = True
+                break
+            time.sleep(0.3)
+            conn.settimeout(0.01)
+            try:
+                if conn.recv(10) == b"":
+                    closed = True
+                    break
+            except socket.timeout:
+                pass
+            except OSError:
+                closed = True
+                break
+        self.assertTrue(closed)
         self.assertLess(time.time() - started, 5)
 
     def test_a_client_that_sends_half_a_line_is_closed_too(self):
